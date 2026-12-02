@@ -19,6 +19,7 @@ this file contains double snippet
 | sub | [sub operation](#sub-operation) |
 | mul | [mul operation](#mul-operation) |
 | div | [div operation](#div-operation) |
+| move_register | [move register](#move-register) |
 | save_local_variable_value | [save local variable value](#save-local-variable-value) |
 
 ## load const to a0
@@ -231,4 +232,14 @@ this code snippet is to save local variable value to stack. fp is the stack poin
 ```asm
     .text
     fsd ft0, 144(fp)
+```
+
+## move register
+
+- input: ft0
+- output: ft1
+
+```asm
+    .text
+    fsgnj.d ft1, ft0, ft0
 ```

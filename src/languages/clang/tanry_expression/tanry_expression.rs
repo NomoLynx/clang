@@ -15,6 +15,15 @@ pub struct TanryExpression {
 }
 
 impl TanryExpression {
+    pub fn from_expression(expr: Expression, ast_item: ASTItem) -> Self {
+        Self {
+            bool_expression: expr,
+            true_expression: None,
+            false_expression: None,
+            ast_item,
+        }
+    }
+
     pub fn from_pair(pair:&Pair<Rule>, context:&mut CodeGenContext) -> Result<Self, CLangError> {
         let location = pair.line_col();
         let ast_item = ASTItem::new(location.into());
@@ -74,7 +83,13 @@ impl TanryExpression {
         }
         
         if self.is_tanry() {
-            self.true_expression.as_ref().unwrap().get_clang_type()
+            let t_ty = self.true_expression.as_ref().unwrap().get_clang_type();
+            let f_ty = self.false_expression.as_ref().unwrap().get_clang_type();
+            if t_ty.is_numeric_type() && f_ty.is_numeric_type() {
+                t_ty.usual_arithmetic_type(&f_ty)
+            } else {
+                t_ty
+            }
         }
         else {
             self.bool_expression.get_clang_type()

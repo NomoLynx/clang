@@ -102,17 +102,22 @@ pub(crate) fn fix_struct_union_link_in_type(ty: &mut CLangTypes, ast_item: &ASTI
         CLangTypes::TypeAlias(alias_name, real_type) => {
             if real_type.is_none() {
                 if let Some(entry) = ast_item.get_symbol_recursive_all_types(alias_name) {
-                    if let Some(data_type) = entry.get_data_type() {
-                        // Avoid self-referential aliases and resolve nested aliases recursively.
-                        if let CLangTypes::TypeAlias(inner_alias_name, _) = data_type {
-                            if inner_alias_name == alias_name {
-                                return;
+                    if matches!(
+                        entry.get_symbol_type(),
+                        SymbolType::TypeAlias | SymbolType::Struct | SymbolType::Union | SymbolType::Enum
+                    ) {
+                        if let Some(data_type) = entry.get_data_type() {
+                            // Avoid self-referential aliases and resolve nested aliases recursively.
+                            if let CLangTypes::TypeAlias(inner_alias_name, _) = data_type {
+                                if inner_alias_name == alias_name {
+                                    return;
+                                }
                             }
-                        }
 
-                        let mut resolved = data_type.clone();
-                        fix_struct_union_link_in_type(&mut resolved, ast_item);
-                        *real_type = Some(Box::new(resolved));
+                            let mut resolved = data_type.clone();
+                            fix_struct_union_link_in_type(&mut resolved, ast_item);
+                            *real_type = Some(Box::new(resolved));
+                        }
                     }
                 }
             }

@@ -10,6 +10,7 @@ this file contains long snippet
 | load_value_from_memory_to_register | [load value from memory to register](#load-value-from-memory-to-register) |
 | return_int | [return int](#return-int) |
 | load_address_to_reg | [load address to register](#load-address-to-register) |
+| srl | [srl operation](#srl-operation) |
 | add_assign | [add assign template](#add-assign-template) |
 | mul_assign | [mul assign template](#mul-assign-template) |
 | div_assign | [div assign template](#div-assign-template) |
@@ -17,6 +18,7 @@ this file contains long snippet
 | sub_assign | [sub assign template](#sub-assign-template) |
 | left_assign | [left assign template](#left-assign-template) |
 | right_assign | [right assign template](#right-assign-template) |
+| right_assign_no_reg | [right assign no reg template](#right-assign-no-reg-template) |
 | and_assign | [and assign template](#and-assign-template) |
 | xor_assign | [xor assign template](#xor-assign-template) |
 | or_assign | [or assign template](#or-assign-template) |
@@ -99,6 +101,17 @@ load int from t0's address to t1 register
     ld t1, 0(t0)
 ```
 
+## srl operation
+
+- input: t0, t1
+- output: t2
+
+```asm
+    .text 
+    ___label_srl_operation:
+    sra t2, t0, t1
+```
+
 ## add assign template
 
 handle the add assgin operator, the t1 is the address of the j, and the value of i (or constant 2) is loaded to t2
@@ -111,7 +124,7 @@ handle the add assgin operator, the t1 is the address of the j, and the value of
     __label__add_assign_template:
     ld t0, 0(t1)
     add t0, t0, t2
-    sw t0, 0(t1)
+    sd t0, 0(t1)
 ```
 
 ## mul assign template
@@ -126,7 +139,7 @@ handle the mul assgin operator, the t1 is the address of the j, and the value of
     __label__mul_assign_template:
     ld t0, 0(t1)
     mul t0, t0, t2
-    sw t0, 0(t1)
+    sd t0, 0(t1)
 ```
 
 ## div assign template
@@ -141,7 +154,7 @@ handle the div assgin operator, the t1 is the address of the j, and the value of
     __label__div_assign_template:
     ld t0, 0(t1)
     div t0, t0, t2
-    sw t0, 0(t1)
+    sd t0, 0(t1)
 ```
 
 ## mod assign template
@@ -156,7 +169,7 @@ handle the rem assgin operator, the t1 is the address of the j, and the value of
     __label__rem_assign_template:
     ld t0, 0(t1)
     rem t0, t0, t2
-    sw t0, 0(t1)
+    sd t0, 0(t1)
 ```
 
 ## sub assign template
@@ -171,7 +184,7 @@ handle the sub assgin operator, the t1 is the address of the j, and the value of
     __label__sub_assign_template:
     ld t0, 0(t1)
     sub t0, t0, t2
-    sw t0, 0(t1)
+    sd t0, 0(t1)
 ```
 
 ## left assign template
@@ -186,7 +199,7 @@ handle the left assgin operator, the t1 is the address of the j, and the value o
     __label__left_assign_template:
     ld t0, 0(t1)
     sll t0, t0, t2
-    sw t0, 0(t1)
+    sd t0, 0(t1)
 ```
 
 ## right assign template
@@ -200,8 +213,19 @@ handle the right assgin operator, the t1 is the address of the j, and the value 
     .text
     __label__right_assign_template:
     ld t0, 0(t1)
-    srl t0, t0, t2
-    sw t0, 0(t1)
+    sra t0, t0, t2
+    sd t0, 0(t1)
+```
+
+## right assign no reg template
+
+- input: t0, t2
+- output: t0
+
+```asm
+    .text
+    __label__right_no_reg_assign_template:
+    sra t0, t0, t2
 ```
 
 ## and assign template
@@ -216,7 +240,7 @@ handle the and assgin operator, the t1 is the address of the j, and the value of
     __label__and_assign_template:
     ld t0, 0(t1)
     and t0, t0, t2
-    sw t0, 0(t1)
+    sd t0, 0(t1)
 ```
 
 ## xor assign template
@@ -231,7 +255,7 @@ handle the xor assgin operator, the t1 is the address of the j, and the value of
     __label__xor_assign_template:
     ld t0, 0(t1)
     xor t0, t0, t2
-    sw t0, 0(t1)
+    sd t0, 0(t1)
 ```
 
 ## or assign template
@@ -246,7 +270,7 @@ handle the or assgin operator, the t1 is the address of the j, and the value of 
     __label__or_assign_template:
     ld t0, 0(t1)
     or t0, t0, t2
-    sw t0, 0(t1)
+    sd t0, 0(t1)
 ```
 
 ## save value to address
@@ -291,7 +315,8 @@ this code snippet is to push local variable in register with initial value onto 
 
 ```asm
     .text
-    pushby t1, t0
+    addi t1, t1, -8
+    sd t0, 0(t1)
 ```
 
 ## save local variable value

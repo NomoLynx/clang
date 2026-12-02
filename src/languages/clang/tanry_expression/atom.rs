@@ -23,16 +23,190 @@ pub struct Atom {
 }
 
 impl Atom {
-    pub fn from_pair(pair:&Pair<Rule>, _context:&mut CodeGenContext) -> Result<Self, CLangError> {
-        let convert_fn = |s:&str| -> Result<BasicValue, CLangError> {
-            match parser_lib::expr_lang::expr_to_clrobj(s, None) {
-                Ok(v) => Ok(v.into()),
-                Err(_) => Err(CLangError::ParsingError(file!().to_string(), line!() as usize)),
-            }
+    fn parse_c90_integer_literal(raw: &str) -> Result<BasicValue, CLangError> {
+        let trimmed = raw.trim();
+        let (is_neg, rest) = if let Some(r) = trimmed.strip_prefix('-') {
+            (true, r)
+        } else if let Some(r) = trimmed.strip_prefix('+') {
+            (false, r)
+        } else {
+            (false, trimmed)
         };
-        
+
+        let core = rest.trim_end_matches(|c: char| matches!(c, 'u' | 'U' | 'l' | 'L'));
+        let suffix = &rest[core.len()..];
+        let has_u = suffix.chars().any(|c| c == 'u' || c == 'U');
+        let has_l = suffix.chars().any(|c| c == 'l' || c == 'L');
+
+        let (radix, digits) = if let Some(d) = core.strip_prefix("0x").or_else(|| core.strip_prefix("0X")) {
+            (16u32, d)
+        } else if let Some(d) = core.strip_prefix("0b").or_else(|| core.strip_prefix("0B")) {
+            (2u32, d)
+        } else if let Some(d) = core.strip_prefix("0o").or_else(|| core.strip_prefix("0O")) {
+            (8u32, d)
+        } else if core.len() > 1 && core.starts_with('0') {
+            (8u32, &core[1..])
+        } else {
+            (10u32, core)
+        };
+
+        let clean_digits: String = digits.chars().filter(|c| *c != '_').collect();
+        if clean_digits.is_empty() {
+            return Err(CLangError::ParsingError(file!().to_string(), line!() as usize));
+        }
+        let mag = u128::from_str_radix(&clean_digits, radix)
+            .map_err(|_| CLangError::ParsingError(file!().to_string(), line!() as usize))?;
+
+        if is_neg {
+            let i32_min_mag = (i32::MAX as u128) + 1;
+            let i64_min_mag = (i64::MAX as u128) + 1;
+            if !has_u && !has_l && mag <= i32_min_mag {
+                let v = if mag == i32_min_mag { i32::MIN } else { -(mag as i32) };
+                return Ok(BasicValue::Int32(v));
+            }
+            if !has_u && mag <= i64_min_mag {
+                let v = if mag == i64_min_mag { i64::MIN } else { -(mag as i64) };
+                return Ok(BasicValue::Int64(v));
+            }
+            if has_u && !has_l && mag <= u32::MAX as u128 {
+                return Ok(BasicValue::UInt32((mag as u32).wrapping_neg()));
+            }
+            if mag <= u64::MAX as u128 {
+                return Ok(BasicValue::UInt64((mag as u64).wrapping_neg()));
+            }
+            return Err(CLangError::ParsingError(file!().to_string(), line!() as usize));
+        }
+
+        match (has_u, has_l) {
+            (true, true) => {
+                if mag <= u64::MAX as u128 {
+                    Ok(BasicValue::UInt64(mag as u64))
+                } else {
+                    Err(CLangError::ParsingError(file!().to_string(), line!() as usize))
+                }
+            }
+            (true, false) => {
+                if mag <= u32::MAX as u128 {
+                    Ok(BasicValue::UInt32(mag as u32))
+                } else if mag <= u64::MAX as u128 {
+                    Ok(BasicValue::UInt64(mag as u64))
+                } else {
+                    Err(CLangError::ParsingError(file!().to_string(), line!() as usize))
+                }
+            }
+            (false, true) => {
+                if mag <= i64::MAX as u128 {
+                    Ok(BasicValue::Int64(mag as i64))
+                } else if mag <= u64::MAX as u128 {
+                    Ok(BasicValue::UInt64(mag as u64))
+                } else {
+                    Err(CLangError::ParsingError(file!().to_string(), line!() as usize))
+                }
+            }
+            (false, false) => {
+                if radix == 10 {
+                    if mag <= i32::MAX as u128 {
+                        Ok(BasicValue::Int32(mag as i32))
+                    } else if mag <= i64::MAX as u128 {
+                        Ok(BasicValue::Int64(mag as i64))
+                    } else if mag <= u64::MAX as u128 {
+                        Ok(BasicValue::UInt64(mag as u64))
+                    } else {
+                        Err(CLangError::ParsingError(file!().to_string(), line!() as usize))
+                    }
+                } else if mag <= i32::MAX as u128 {
+                    Ok(BasicValue::Int32(mag as i32))
+                } else if mag <= u32::MAX as u128 {
+                    Ok(BasicValue::UInt32(mag as u32))
+                } else if mag <= i64::MAX as u128 {
+                    Ok(BasicValue::Int64(mag as i64))
+                } else if mag <= u64::MAX as u128 {
+                    Ok(BasicValue::UInt64(mag as u64))
+                } else {
+                    Err(CLangError::ParsingError(file!().to_string(), line!() as usize))
+                }
+            }
+        }
+    }
+
+    fn parse_c90_float_literal(raw: &str) -> Result<BasicValue, CLangError> {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("NaN") {
+            return Ok(BasicValue::Float32(f32::NAN));
+        }
+        if trimmed.eq_ignore_ascii_case("Inf") || trimmed.eq_ignore_ascii_case("+Inf") {
+            return Ok(BasicValue::Float32(f32::INFINITY));
+        }
+        if trimmed.eq_ignore_ascii_case("-Inf") {
+            return Ok(BasicValue::Float32(f32::NEG_INFINITY));
+        }
+        let (core, suffix) = match trimmed.chars().last() {
+            Some('f') | Some('F') => (&trimmed[..trimmed.len() - 1], Some('f')),
+            Some('l') | Some('L') => (&trimmed[..trimmed.len() - 1], Some('l')),
+            _ => (trimmed, None),
+        };
+        let val_f64: f64 = core.parse()
+            .map_err(|_| CLangError::ParsingError(file!().to_string(), line!() as usize))?;
+        match suffix {
+            Some('l') => Ok(BasicValue::Float64(val_f64)),
+            Some('f') | None => Ok(BasicValue::Float32(val_f64 as f32)),
+            _ => unreachable!(),
+        }
+    }
+
+    fn parse_c90_char_literal(raw: &str) -> Result<char, CLangError> {
+        if raw.len() < 3 || !raw.starts_with('\'') || !raw.ends_with('\'') {
+            return Err(CLangError::ParsingError(file!().to_string(), line!() as usize));
+        }
+        let inner = &raw[1..raw.len() - 1];
+        if let Some(esc) = inner.strip_prefix('\\') {
+            let ch = match esc {
+                "n" => '\n',
+                "r" => '\r',
+                "t" => '\t',
+                "a" => '\x07',
+                "b" => '\x08',
+                "f" => '\x0c',
+                "v" => '\x0b',
+                "\\" => '\\',
+                "'" => '\'',
+                "\"" => '"',
+                "?" => '?',
+                _ if esc.starts_with('x') => {
+                    let v = u32::from_str_radix(&esc[1..], 16)
+                        .map_err(|_| CLangError::ParsingError(file!().to_string(), line!() as usize))?;
+                    char::from_u32(v & 0xFF)
+                        .ok_or_else(|| CLangError::ParsingError(file!().to_string(), line!() as usize))?
+                }
+                _ if esc.starts_with('u') || esc.starts_with('U') => {
+                    let v = u32::from_str_radix(&esc[1..], 16)
+                        .map_err(|_| CLangError::ParsingError(file!().to_string(), line!() as usize))?;
+                    char::from_u32(v)
+                        .ok_or_else(|| CLangError::ParsingError(file!().to_string(), line!() as usize))?
+                }
+                _ if esc.chars().all(|c| ('0'..='7').contains(&c)) => {
+                    let v = u32::from_str_radix(esc, 8)
+                        .map_err(|_| CLangError::ParsingError(file!().to_string(), line!() as usize))?;
+                    char::from_u32(v & 0xFF)
+                        .ok_or_else(|| CLangError::ParsingError(file!().to_string(), line!() as usize))?
+                }
+                _ => return Err(CLangError::ParsingError(file!().to_string(), line!() as usize)),
+            };
+            Ok(ch)
+        } else {
+            inner.chars().next()
+                .ok_or_else(|| CLangError::ParsingError(file!().to_string(), line!() as usize))
+        }
+    }
+
+    pub fn from_pair(pair:&Pair<Rule>, _context:&mut CodeGenContext) -> Result<Self, CLangError> {
         let ast_item = ASTItem::new(pair.line_col().into());
         match pair.as_rule() {
+            Rule::bool_value => {
+                let v = BasicValue::from_bool(string_to_bool(pair.as_str()));
+                let item = AtomItem::BasicTypeObject(ASTItem::new(pair.line_col().into()), v);
+                Ok(Self { unary_op: None, post_op: None, item: Box::new(item), ast_item })
+            }
             Rule::integer => {
                 let inners = pair.to_owned().into_inner().into_iter().map(|x| (x.as_rule(), x)).collect::<Vec<_>>();
                 match inners.as_slice() {
@@ -53,8 +227,7 @@ impl Atom {
                     [(Rule::bin_number, p)] |
                     [(Rule::oct_number, p)] |
                     [(Rule::hex_number, p)] => {
-                        let v = convert_fn(p.as_str())?;
-                        let int_value = v.conv_i32().map_err(|_| CLangError::ParsingError(file!().to_string(), line!() as usize))?;
+                        let int_value = Self::parse_c90_integer_literal(p.as_str())?;
                         let item = AtomItem::BasicTypeObject(ASTItem::new(p.line_col().into()), int_value);
                         Ok(Self { unary_op: None, post_op: None, item: Box::new(item), ast_item })
                     }
@@ -65,16 +238,12 @@ impl Atom {
                 }
             }
             Rule::float => {
-                let v = convert_fn(pair.as_str())?;
-                let float_value = v.conv_f32().map_err(|_| CLangError::ParsingError(file!().to_string(), line!() as usize))?;
+                let float_value = Self::parse_c90_float_literal(pair.as_str())?;
                 let item = AtomItem::BasicTypeObject(ASTItem::new(pair.line_col().into()), float_value);
                 Ok(Self { unary_op: None, post_op: None, item: Box::new(item), ast_item, })
             }
             Rule::single_character => {
-                let str = pair.as_str();
-                let ch = str.chars()
-                                    .nth(1)
-                                    .ok_or(CLangError::ParsingError(file!().to_string(), line!() as usize))?; //remove quotes
+                let ch = Self::parse_c90_char_literal(pair.as_str())?;
                 let obj = BasicValue::from_char(ch);
                 let item = AtomItem::BasicTypeObject(ASTItem::new(pair.line_col().into()), obj);
                 Ok(Self { unary_op : None, post_op : None, item: Box::new(item), ast_item })
@@ -160,6 +329,15 @@ impl Atom {
             unary_op: None,
             post_op: None,
             item: Box::new(AtomItem::Id(atom_item_ast_item, id.to_string())),
+            ast_item: atom_ast_item,
+        }
+    }
+
+    pub fn new_item(item: AtomItem, atom_ast_item: ASTItem) -> Self {
+        Self {
+            unary_op: None,
+            post_op: None,
+            item: Box::new(item),
             ast_item: atom_ast_item,
         }
     }

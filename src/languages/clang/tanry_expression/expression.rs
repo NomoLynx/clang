@@ -9,7 +9,7 @@ use rust_macro::*;
 use pest::iterators::Pair;
 
 use crate::languages::clang::clang_asm_code_gen::CodeGenContext;
-use crate::languages::clang::constant_expression::{CastExpression, ConstantExpression};
+use crate::languages::clang::constant_expression::{CastExpression, SizeOfExpression};
 use crate::languages::clang::logic::get_postfix_ref;
 use crate::languages::clang::post_operator::*;
 use crate::languages::clang::clang_pest::{Rule, UnaryOperator};
@@ -35,32 +35,6 @@ pub enum Expression {
 }
 
 impl Expression {
-
-    fn from_constant_expression_for_primary(const_expr: ConstantExpression) -> Option<Self> {
-        match const_expr {
-            ConstantExpression::Tanry(_, tanry_expr) => {
-                let mut expr = tanry_expr.get_tanry_expression().get_expression().clone();
-                for postfix_part in tanry_expr.get_postfix_expression_parts().iter() {
-                    expr = Expression::Postfix(
-                        postfix_part.get_ast_item().clone(),
-                        Expression_Postfix::new(
-                            Box::new(expr),
-                            PostOperator::PostfixExpressionPart(postfix_part.clone()),
-                        ),
-                    );
-                }
-
-                Some(expr)
-            }
-            ConstantExpression::Cast(_, cast_expr) => {
-                let cast_type = cast_expr.get_clang_type();
-                let mut expr = Self::from_constant_expression_for_primary(cast_expr.get_constant_expr().clone())?;
-                expr.get_ast_item_mut().set_runtime_type(cast_type);
-                Some(expr)
-            }
-            ConstantExpression::Sizeof(_, _) => None,
-        }
-    }
 
     /// create a new pratt parser for expression which contains order of the operators
     fn new_pratt() -> PrattParser<Rule> {
@@ -93,11 +67,15 @@ impl Expression {
                 Rule::integer => Expression::Atom(ast_item, Atom::from_pair(&pair, *context.borrow_mut()).unwrap()),
                 Rule::cast_expression => {
                     let cast_expr = CastExpression::from_pair(&pair, *context.borrow_mut()).unwrap();
-                    let cast_type = cast_expr.get_clang_type();
-                    let mut expr = Self::from_constant_expression_for_primary(cast_expr.get_constant_expr().clone())
-                        .unwrap_or_else(|| panic!("cannot convert cast_expression primary '{}' to expression", pair.as_str()));
-                    expr.get_ast_item_mut().set_runtime_type(cast_type);
-                    expr
+                    let item_ast = ast_item.clone();
+                    let atom_ast = ast_item.clone();
+                    Expression::Atom(ast_item, Atom::new_item(AtomItem::CastExpression(item_ast, Box::new(cast_expr)), atom_ast))
+                }
+                Rule::sizeof_expression => {
+                    let sz_expr = SizeOfExpression::from_pair(&pair, *context.borrow_mut()).unwrap();
+                    let item_ast = ast_item.clone();
+                    let atom_ast = ast_item.clone();
+                    Expression::Atom(ast_item, Atom::new_item(AtomItem::SizeOfExpression(item_ast, Box::new(sz_expr)), atom_ast))
                 }
                 Rule::identifier => {
                     let atom_ast_item = ast_item.clone();
@@ -170,6 +148,7 @@ impl Expression {
         match inner.as_slice() {
             [(Rule::plusplus, p)] |
             [(Rule::minusminus, p)] |
+            [(Rule::addition, p)] |
             [(Rule::subtraction, p)] |
             [(Rule::logic_not, p)] |
             [(Rule::bit_not, p)] |
@@ -213,6 +192,11 @@ impl Expression {
             Self::Atom(_, n) => n.set_id_value_changed(changed),
             Self::Prefix(_, n) => n.get_expr_mut().set_id_value_changed(changed),
             Self::Postfix(_, n) => n.get_expr_mut().set_id_value_changed(changed),
+            Self::Tanry(_, n) => {
+                if !n.is_tanry() {
+                    n.set_id_value_changed(changed);
+                }
+            }
             Self::Expression(_, n) => {
                 match n.get_op() {
                     LangOperators::AddressDot | 
@@ -220,13 +204,14 @@ impl Expression {
                         n.get_left_mut().set_id_value_changed(changed);
                         n.get_right_mut().set_id_value_changed(changed);
                     }
+                    LangOperators::Add |
+                    LangOperators::Sub => {
+                        // Pointer-offset lvalues such as `*(p + 2) = v` mutate memory, not an identifier register.
+                    }
                     _ => {
                         panic!("set_id_value_changed only support Atom, Prefix, Postfix Expression and Addressing Expression, but current is {:?}", self)
                     }
                 }
-            }
-            _ => {
-                panic!("set_id_value_changed only support Atom Expression, but current is {:?}", self)
             }
         }
     }

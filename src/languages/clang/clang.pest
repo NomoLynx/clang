@@ -36,12 +36,29 @@ postfix_expression_part = {
   | PTR_OP ~ identifier
 }
 
-sizeof_expression = { SIZEOF ~ constant_expression | SIZEOF ~ "(" ~ type_name ~ ")" }
-cast_expression = { "(" ~ type_name ~ ")" ~ constant_expression } 
-
-constant_expression = {
+sizeof_operand_expr = { cast_atom_expr }
+sizeof_expression = {
+  SIZEOF ~ "(" ~ &(type_specifier | CONST | VOLATILE) ~ type_name ~ ")"
+  | SIZEOF ~ sizeof_operand_expr
+  | SIZEOF ~ "(" ~ type_name ~ ")"
+}
+cast_specifier_qualifier_list = {
+  (type_specifier | CONST | VOLATILE)+
+  | (type_alias ~ pointer+)
+  | (type_alias ~ !(")" ~ ("+" | "-" | "*" | "&" | "(" | "[")))
+}
+cast_type_name = { cast_specifier_qualifier_list ~ abstract_declarator? }
+cast_atom_expr = { atom }
+cast_constant_expression = {
   sizeof_expression |
   cast_expression |
+  cast_atom_expr
+}
+cast_expression = { "(" ~ cast_type_name ~ ")" ~ cast_constant_expression } 
+
+constant_expression = {
+  sizeof_expression ~ !(binary_op | "?") |
+  cast_expression ~ !(binary_op | "?") |
   tenary_expression ~ postfix_expression_part*
 }
 
@@ -230,7 +247,7 @@ GE_OP        = { ">=" }
 INC_OP       = { "++" }
 DEC_OP       = { "--" }
 PTR_OP       = { "->" }
-SIZEOF       = { "sizeof" }
+SIZEOF       = @{ "sizeof" ~ !(ASCII_ALPHANUMERIC | "_") }
 ENUM         = { "enum" }
 ELLIPSIS     = { "..." }
 DEFAULT      = { "default" }
@@ -268,36 +285,39 @@ sq_string_escape = @{ "'" ~ (!"'" ~ ANY | "''" | "\\\\" | "\\'" | "\\/" | "\\b" 
 sq_string = @{ sq_string_no_escape | sq_string_escape }
 
 // ⁂ integer
+int_suffix = @{ (^"u" ~ ^"l"?) | (^"l" ~ ^"u"?) }
 integer = { hex_number | oct_number | bin_number | signed_integer }
 
 // signed integer
 sign = { ("+" | "-")? }
-signed_integer = @{ sign? ~ ASCII_DIGIT+ ~ !(^"e" | "." ~ ASCII_DIGIT | ".e") }  // this !(^"e" | ".") is necessary to avoid int prematurally matched, while the value is actaully a float
+signed_integer = @{ sign? ~ ASCII_DIGIT+ ~ !(^"e" | ".") ~ int_suffix? ~ !(ASCII_ALPHANUMERIC | "_") }  // this !(^"e" | ".") is necessary to avoid int prematurally matched, while the value is actaully a float
 
 // hex integer
-hex_number = @{ "0x" ~ ASCII_HEX_DIGIT ~ ("_"? ~ ASCII_HEX_DIGIT)* }
+hex_number = @{ ^"0x" ~ ASCII_HEX_DIGIT ~ ("_"? ~ ASCII_HEX_DIGIT)* ~ int_suffix? ~ !(ASCII_ALPHANUMERIC | "_") }
 
 // oct number 
-oct_number = @{ "0o" ~ ('0'..'7') ~ ( "_"? ~ ('0'..'7') )* }
+oct_number = @{ ("0o" ~ ('0'..'7') ~ ( "_"? ~ ('0'..'7') )* | sign? ~ "0" ~ ('0'..'7')+ ~ !(ASCII_DIGIT | "." | ^"e")) ~ int_suffix? ~ !(ASCII_ALPHANUMERIC | "_") }
 
 // bin integer
-bin_number = @{ "0b" ~ ("0" | "1") ~ ( "_"? ~ ("0" | "1") )* }
+bin_number = @{ ^"0b" ~ ("0" | "1") ~ ( "_"? ~ ("0" | "1") )* ~ int_suffix? ~ !(ASCII_ALPHANUMERIC | "_") }
 
 // ⁂ float
+float_suffix = @{ "f" | "F" | "l" | "L" }
 float = ${ 
     sign? ~ "Inf"
     | "NaN"
-    | decimal ~ (exponent)? ~ !"x"    //this !"x" is necessary to avoid pre-mature match 0x. with this !"x", float rule will fail and turn to match the hex number
+    | decimal ~ (exponent)? ~ float_suffix? ~ !("x" | "X" | ASCII_ALPHANUMERIC | "_")    //this !"x" is necessary to avoid pre-mature match 0x. with this !"x", float rule will fail and turn to match the hex number
 }
 decimal = @{ sign? ~ ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT*)? 
           | sign? ~ "." ~ ASCII_DIGIT* }
-exponent = @{ ("e" | "E") ~ signed_integer }
+exponent = @{ ("e" | "E") ~ ("+" | "-")? ~ ASCII_DIGIT+ }
 
 number = { integer | float }
 
 // ⁂ charcter
-single_character = ${ "'" ~ ("\\U" ~ unicode_code_8 | "\\u" ~ unicode_code_4 | "\\x" ~ hex_code | "\\" ~ escape_char | ANY) ~ "'" }
-escape_char = { "n" | "r" | "t" | "a" | "b" | "f" | "v" }
+single_character = ${ "'" ~ ("\\U" ~ unicode_code_8 | "\\u" ~ unicode_code_4 | "\\x" ~ hex_code | "\\" ~ oct_escape_code | "\\" ~ escape_char | ANY) ~ "'" }
+escape_char = { "n" | "r" | "t" | "a" | "b" | "f" | "v" | "\\" | "'" | "\"" | "?" }
+oct_escape_code = @{ ('0'..'7'){1,3} }
 unicode_code_8 = { ASCII_HEX_DIGIT{8} }
 unicode_code_4 = { ASCII_HEX_DIGIT{4} }
 hex_code = { ASCII_HEX_DIGIT+ }
@@ -358,10 +378,11 @@ binary_op = _{
     bit_left_move | bit_right_move | bit_and | bit_or | bit_exclusive_or |
     compare_operators
 }
-unary_op = { plusplus | minusminus | subtraction | logic_not | bit_not | bit_and | pointer }
+unary_op = { plusplus | minusminus | addition | subtraction | logic_not | bit_not | bit_and | pointer }
 post_op = { plusplus | minusminus } 
 atom = _{
-    unary_op? ~ (
+    unary_op* ~ (
+  sizeof_expression |
   cast_expression |
       bool_value | integer | float | identifier | single_character |
       string |
@@ -371,7 +392,7 @@ atom = _{
 }
 
 // ⁂ define the Boolean expression
-bool_value = { ^"true" | ^"false" }
+bool_value = @{ (^"true" | ^"false") ~ !(ASCII_ALPHANUMERIC | "_") }
 bool_op = _{ logic_and | logic_or }
 compare_operators = _{ operator_equal_or_greater | operator_greater | operator_equal_or_less | operator_less | logic_equal | logic_not_equal }
 

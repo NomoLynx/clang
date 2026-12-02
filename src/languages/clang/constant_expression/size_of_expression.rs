@@ -7,7 +7,7 @@ use crate::languages::clang::clang_asm_code_gen::code_gen_context::CodeGenContex
 use crate::languages::clang::clang_error::CLangError;
 use crate::languages::clang::clang_types::CLangTypes;
 use crate::languages::clang::clang_pest::*;
-use crate::languages::clang::{ASTItem, CLangItem, constant_expression::*};
+use crate::languages::clang::{ASTItem, CLangItem, constant_expression::*, tanry_expression::{Expression, TanryExpression}};
 use crate::languages::clang::clang_pest::TypeName;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,14 @@ impl SizeOfExpression {
         match pairs.as_slice() {
             [(Rule::SIZEOF, _), (Rule::constant_expression, p)] => {
                 let r = ConstantExpression::from_pair(p, context)?;
+                Ok(Self::ConstantExpression(ast_item, r))
+            }
+            [(Rule::SIZEOF, _), (Rule::sizeof_operand_expr, p)] => {
+                let inner_loc = ASTItem::new(p.line_col().into());
+                let expr = Expression::from_pair(p, context)?;
+                let tanry = TanryExpression::from_expression(expr, inner_loc.clone());
+                let const_tanry = ConstantExpression_Tanry::new(tanry, vec![], inner_loc.clone());
+                let r = ConstantExpression::Tanry(inner_loc, const_tanry);
                 Ok(Self::ConstantExpression(ast_item, r))
             }
             [(Rule::SIZEOF, _), (Rule::type_name, p)] => {

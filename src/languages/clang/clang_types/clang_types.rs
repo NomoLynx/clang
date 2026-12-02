@@ -307,17 +307,58 @@ impl CLangTypes {
 
     pub fn can_default_to_int_for_rv5(&self) -> bool {
         match self {
+            CLangTypes::Char |
+            CLangTypes::UChar |
             CLangTypes::Byte |
             CLangTypes::Int16 |
             CLangTypes::Int32 |
             CLangTypes::UByte |
             CLangTypes::UInt16 |
-            CLangTypes::UInt32 => true,
+            CLangTypes::UInt32 |
+            CLangTypes::Enum(_, _) => true,
             CLangTypes::TypeAlias(_, n) => 
                 n.as_deref()
                  .map(|x| x.can_default_to_int_for_rv5())
                  .unwrap_or(false),
             _ => false,
+        }
+    }
+
+    /// ISO C90 §6.2.1.1 integral promotions on RV64 LP64:
+    /// narrow integer types (`char`, `signed char`, `unsigned char`, `short`, `unsigned short`, and `enum`)
+    /// promote to `int` (`Int32`) because 32-bit `int` represents their full value ranges.
+    pub fn integer_promoted_type(&self) -> CLangTypes {
+        match self.get_real_type() {
+            CLangTypes::Char
+            | CLangTypes::UChar
+            | CLangTypes::Byte
+            | CLangTypes::UByte
+            | CLangTypes::Int16
+            | CLangTypes::UInt16
+            | CLangTypes::Enum(_, _) => CLangTypes::Int32,
+            other => other.clone(),
+        }
+    }
+
+    /// ISO C90 §6.2.1.5 usual arithmetic conversions on RV64 LP64 (`int`=32, `long`=64).
+    pub fn usual_arithmetic_type(&self, other: &CLangTypes) -> CLangTypes {
+        let a = self.integer_promoted_type();
+        let b = other.integer_promoted_type();
+        if matches!(a, CLangTypes::Float64) || matches!(b, CLangTypes::Float64) {
+            CLangTypes::Float64
+        } else if matches!(a, CLangTypes::Float32) || matches!(b, CLangTypes::Float32) {
+            CLangTypes::Float32
+        } else if matches!(a, CLangTypes::UInt64) || matches!(b, CLangTypes::UInt64) {
+            CLangTypes::UInt64
+        } else if matches!(a, CLangTypes::Int64) || matches!(b, CLangTypes::Int64) {
+            // On LP64, signed 64-bit `long` represents all values of 32-bit `unsigned int`.
+            CLangTypes::Int64
+        } else if matches!(a, CLangTypes::UInt32) || matches!(b, CLangTypes::UInt32) {
+            CLangTypes::UInt32
+        } else if a.is_integer_type() && b.is_integer_type() {
+            CLangTypes::Int32
+        } else {
+            a
         }
     }
 
@@ -348,6 +389,10 @@ impl CLangTypes {
                 else {
                     panic!("cannot dereference type {self:?} with level {n}");
                 }
+            }
+            UnaryOperator::LogicalNot => CLangTypes::Int32,
+            UnaryOperator::Plus | UnaryOperator::Minus | UnaryOperator::BitwiseNot => {
+                self.integer_promoted_type()
             }
             _ => self.clone(),
         };
@@ -522,6 +567,8 @@ impl CLangTypes {
         match s.to_lowercase().as_str() {
             "void" => CLangTypes::Void,
             "char" => CLangTypes::Char,
+            "unsigned char" => CLangTypes::UChar,
+            "signed char" => CLangTypes::Byte,
             "int" => CLangTypes::Int32,
             "unsigned int" => CLangTypes::UInt32,
             "short" => CLangTypes::Int16,
@@ -728,6 +775,46 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    fn c90_multi_keyword_integer_specifiers_resolve_cleanly() {
+        assert_eq!(CLangTypes::from_string("short int"), CLangTypes::Int16);
+        assert_eq!(CLangTypes::from_string("unsigned short int"), CLangTypes::UInt16);
+        assert_eq!(CLangTypes::from_string("signed short int"), CLangTypes::Int16);
+        assert_eq!(CLangTypes::from_string("long int"), CLangTypes::Int64);
+        assert_eq!(CLangTypes::from_string("unsigned long"), CLangTypes::UInt64);
+        assert_eq!(CLangTypes::from_string("unsigned long int"), CLangTypes::UInt64);
+        assert_eq!(CLangTypes::from_string("unsigned"), CLangTypes::UInt32);
+        assert_eq!(CLangTypes::from_string("signed"), CLangTypes::Int32);
+        assert_eq!(CLangTypes::from_string("signed char"), CLangTypes::Byte);
+        assert_eq!(CLangTypes::from_string("unsigned char"), CLangTypes::UChar);
+        assert_eq!(CLangTypes::from_string("signed unsigned int"), CLangTypes::Invalid);
+    }
+
+    #[test]
+    fn c90_usual_arithmetic_conversions_follow_lp64_rules() {
+        assert_eq!(CLangTypes::Int16.integer_promoted_type(), CLangTypes::Int32);
+        assert_eq!(CLangTypes::UInt16.integer_promoted_type(), CLangTypes::Int32);
+        assert_eq!(CLangTypes::Int64.usual_arithmetic_type(&CLangTypes::Int16), CLangTypes::Int64);
+        assert_eq!(CLangTypes::Int16.usual_arithmetic_type(&CLangTypes::Int64), CLangTypes::Int64);
+        assert_eq!(CLangTypes::UInt32.usual_arithmetic_type(&CLangTypes::Int32), CLangTypes::UInt32);
+        assert_eq!(CLangTypes::Int64.usual_arithmetic_type(&CLangTypes::UInt32), CLangTypes::Int64);
+        assert_eq!(CLangTypes::UInt64.usual_arithmetic_type(&CLangTypes::Int64), CLangTypes::UInt64);
+    }
+
+    #[test]
+    fn c90_parse_suffixes_multi_token_casts_and_chained_unary() {
+        let mut ctx = crate::languages::clang::clang_asm_code_gen::CodeGenContext::default();
+        let src = "
+            long f(short a, short b) { return (long)a / b; }
+            int add1(int a) { return (a) + 1; }
+            unsigned int g(unsigned int *p) { return - *p + (unsigned short int)0xFFFFu + 0755; }
+            int main(void) { return (f(-32768, -1) == 32768L && add1(10) == 11) ? 42 : 1; }
+        ";
+        let prog = crate::languages::clang::clang_pest::parse_clang(src, &mut ctx)
+            .expect("expected valid ISO C90 snippet to parse");
+        assert_eq!(prog.get_clang_functions().len(), 4);
+    }
 }
 
 impl Display for CLangTypes {
@@ -807,7 +894,17 @@ impl From<&mut TypeSpecifier> for CLangTypes {
 
 impl From<&TypeName> for CLangTypes {
     fn from(ty: &TypeName) -> Self {
-        ty.get_specifiers_qualifiers().into()
+        let mut base: CLangTypes = ty.get_specifiers_qualifiers().into();
+        if let Some(abs_decl) = ty.get_abstract_declarator() {
+            let ptr_level = abs_decl.get_pointer_level();
+            if ptr_level > 0 {
+                base = match base {
+                    CLangTypes::Pointer(existing, inner) => CLangTypes::Pointer(existing + ptr_level, inner),
+                    other => CLangTypes::make_pointer_type(other, ptr_level as usize),
+                };
+            }
+        }
+        base
     }
 }
 
@@ -816,29 +913,72 @@ impl From<&Vec<TypeSpecifier>> for CLangTypes {
         let real_types = value.iter().filter(|x| x.is_real_type())
                                                 .collect::<Vec<_>>();
         let has_unsigned = value.iter().any(|x| x.is_unsigned());
-        let pointer_level = value.iter().filter(|x| x.is_pointer())
-                                                        .map(|x| x.get_pointer_level())
-                                                        .nth(0)
-                                                        .unwrap_or(0);
+        let has_signed = value.iter().any(|x| x.is_signed());
+        let pointer_level: u8 = value.iter()
+            .filter(|x| x.is_pointer())
+            .map(|x| x.get_pointer_level())
+            .sum();
+
+        if has_unsigned && has_signed {
+            return CLangTypes::Invalid;
+        }
+
         let base_type = match real_types.as_slice() {
-            [TypeSpecifier::TypeAlias(_, n)] => CLangTypes::TypeAlias(n.clone(), None),
-            [TypeSpecifier::Char(_)] => if has_unsigned { CLangTypes::UChar } else { CLangTypes::Char },
-            [TypeSpecifier::Int(_)] => if has_unsigned { CLangTypes::UInt32} else { CLangTypes::Int32 }
-            [TypeSpecifier::Short(_)] => if has_unsigned { CLangTypes::UInt16 } else { CLangTypes::Int16 },
-            [TypeSpecifier::Long(_)] => if has_unsigned { CLangTypes::Int64 } else {  CLangTypes::Int64 },
-            [TypeSpecifier::Float(_)] => CLangTypes::Float32,
-            [TypeSpecifier::Double(_)] => CLangTypes::Float64,
-            [TypeSpecifier::Void(_)] => CLangTypes::Void,
-            [TypeSpecifier::EnumSpecifier(_, n)] => CLangTypes::Enum(n.clone(), None),
-            [TypeSpecifier::StructOrUnionSpecifier(_, n)] => 
-                if n.is_struct() { CLangTypes::Struct(n.clone(), None) } 
-                else { CLangTypes::Union(n.clone(), None) },
-            [] => CLangTypes::Void,
+            [TypeSpecifier::TypeAlias(_, n)] if !has_unsigned && !has_signed => {
+                CLangTypes::TypeAlias(n.clone(), None)
+            }
+            [TypeSpecifier::Char(_)] => {
+                if has_unsigned {
+                    CLangTypes::UChar
+                } else if has_signed {
+                    CLangTypes::Byte
+                } else {
+                    CLangTypes::Char
+                }
+            }
+            [TypeSpecifier::Int(_)] => {
+                if has_unsigned { CLangTypes::UInt32 } else { CLangTypes::Int32 }
+            }
+            [TypeSpecifier::Short(_)]
+            | [TypeSpecifier::Short(_), TypeSpecifier::Int(_)]
+            | [TypeSpecifier::Int(_), TypeSpecifier::Short(_)] => {
+                if has_unsigned { CLangTypes::UInt16 } else { CLangTypes::Int16 }
+            }
+            [TypeSpecifier::Long(_)]
+            | [TypeSpecifier::Long(_), TypeSpecifier::Int(_)]
+            | [TypeSpecifier::Int(_), TypeSpecifier::Long(_)] => {
+                if has_unsigned { CLangTypes::UInt64 } else { CLangTypes::Int64 }
+            }
+            [TypeSpecifier::Float(_)] if !has_unsigned && !has_signed => CLangTypes::Float32,
+            [TypeSpecifier::Double(_)]
+            | [TypeSpecifier::Long(_), TypeSpecifier::Double(_)]
+            | [TypeSpecifier::Double(_), TypeSpecifier::Long(_)]
+                if !has_unsigned && !has_signed => CLangTypes::Float64,
+            [TypeSpecifier::Void(_)] if !has_unsigned && !has_signed => CLangTypes::Void,
+            [TypeSpecifier::EnumSpecifier(_, n)] if !has_unsigned && !has_signed => {
+                CLangTypes::Enum(n.clone(), None)
+            }
+            [TypeSpecifier::StructOrUnionSpecifier(_, n)] if !has_unsigned && !has_signed => {
+                if n.is_struct() {
+                    CLangTypes::Struct(n.clone(), None)
+                } else {
+                    CLangTypes::Union(n.clone(), None)
+                }
+            }
+            [] => {
+                if has_unsigned {
+                    CLangTypes::UInt32
+                } else if has_signed || !value.is_empty() {
+                    CLangTypes::Int32
+                } else {
+                    CLangTypes::Void
+                }
+            }
             _ => {
                 for ty in real_types.iter() {
                     warn_string(format!("Unsupported type specifier '{ty:?}'"));
                 }
-                todo!("not supported type {real_types:?} with unsigned = {has_unsigned} and pointer level = {pointer_level}");
+                return CLangTypes::Invalid;
             }
         };
 

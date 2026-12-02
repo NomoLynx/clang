@@ -40,7 +40,9 @@ impl Expression_Expression {
             LangOperators::Div |
             LangOperators::Rem |
             LangOperators::Pow => {
-                self.left.get_clang_type()
+                let left_type = self.left.get_clang_type();
+                let right_type = self.right.get_clang_type();
+                left_type.usual_arithmetic_type(&right_type)
             }
             LangOperators::Add => {
                 let left_type = self.left.get_clang_type();
@@ -53,7 +55,7 @@ impl Expression_Expression {
                     right_type
                 }
                 else {
-                    left_type
+                    left_type.usual_arithmetic_type(&right_type)
                 }
             }
             LangOperators::Sub => {
@@ -70,7 +72,7 @@ impl Expression_Expression {
                     right_type
                 }
                 else {
-                    left_type
+                    left_type.usual_arithmetic_type(&right_type)
                 }
             }
             LangOperators::LogicEqual |
@@ -86,10 +88,14 @@ impl Expression_Expression {
             }
             LangOperators::BitAnd |
             LangOperators::BitOr |
-            LangOperators::BitXor |
+            LangOperators::BitXor => {
+                let left_type = self.left.get_clang_type();
+                let right_type = self.right.get_clang_type();
+                left_type.usual_arithmetic_type(&right_type)
+            }
             LangOperators::BitLeftMove |
             LangOperators::BitRightMove => {
-                self.left.get_clang_type()
+                self.left.get_clang_type().integer_promoted_type()
             }
             LangOperators::AddressArrow |
             LangOperators::AddressDot => {

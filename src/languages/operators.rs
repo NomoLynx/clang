@@ -58,14 +58,21 @@ impl LangOperators {
             }
             Self::Pow => ty0.is_integer_type() && ty1.is_integer_type(),
             Self::Greater | Self::GreaterEuqal | Self::Less | Self::LessEqual => {
-                ty0.is_numeric_type() && ty1.is_numeric_type()
+                (ty0.is_numeric_type() && ty1.is_numeric_type())
+                    || (ty0.is_pointer() && ty1.is_pointer())
+                    || (ty0.is_pointer() && ty1.is_integer_type())
+                    || (ty0.is_integer_type() && ty1.is_pointer())
             }
             Self::LogicAnd | Self::LogicOr | Self::LogicXor => {
-                ty0.is_integer_type() && ty1.is_integer_type()
+                (ty0.is_numeric_type() || ty0.is_pointer() || ty0.is_functionpointer())
+                    && (ty1.is_numeric_type() || ty1.is_pointer() || ty1.is_functionpointer())
             }
             Self::LogicEqual | Self::NotEqual => {
                 (ty0.is_numeric_type() && ty1.is_numeric_type())
-                    || (ty0.is_pointer() && ty1.is_pointer() || (ty0 == ty1))
+                    || (ty0.is_pointer() && ty1.is_pointer())
+                    || (ty0.is_pointer() && ty1.is_integer_type())
+                    || (ty0.is_integer_type() && ty1.is_pointer())
+                    || (ty0 == ty1)
             }
             Self::AddressDot | Self::AddressArrow => {
                 ty0.is_struct() || ty0.is_union() || ty0.is_enum() || ty0.is_pointer()

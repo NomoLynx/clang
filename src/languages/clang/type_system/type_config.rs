@@ -69,8 +69,15 @@ impl TypeConfiguration {
                     let (true_branch, false_branch) = tanry_expression.get_branches().unwrap();
                     let true_branch_type = true_branch.get_clang_type();
                     let false_branch_type = false_branch.get_clang_type();
-                    if true_branch_type == false_branch_type && !true_branch_type.is_invalid_type() && !true_branch_type.is_none_type() {
-                        tanry_expression.set_clang_type(true_branch_type);
+                    let common_branch_type = if true_branch_type == false_branch_type {
+                        Some(true_branch_type.clone())
+                    } else if true_branch_type.is_numeric_type() && false_branch_type.is_numeric_type() {
+                        Some(true_branch_type.usual_arithmetic_type(&false_branch_type))
+                    } else {
+                        None
+                    };
+                    if let Some(resolved_ty) = common_branch_type.filter(|t| !t.is_invalid_type() && !t.is_none_type()) {
+                        tanry_expression.set_clang_type(resolved_ty);
                     } else {
                         context.add_error_node(clang_item, 
                             (format!("Type mismatch in TanryExpression branches or has invalid type: '{}' vs '{}'",

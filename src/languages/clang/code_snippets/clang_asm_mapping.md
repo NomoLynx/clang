@@ -88,6 +88,20 @@ labelx and 144 is the value to be replaced.
 | save_local_variable_value | [save local variable value](#save-local-variable-value) |
 | dereference | [dereference](#dereference) |
 | move_register | [move register](#move-register) |
+| conv_int8 | [conv_int8](#conv_int8) |
+| conv_uint8 | [conv_uint8](#conv_uint8) |
+| conv_int16 | [conv_int16](#conv_int16) |
+| conv_uint16 | [conv_uint16](#conv_uint16) |
+| conv_int32 | [conv_int32](#conv_int32) |
+| conv_uint32 | [conv_uint32](#conv_uint32) |
+| conv_i64_to_f32 | [conv_i64_to_f32](#conv_i64_to_f32) |
+| conv_u64_to_f32 | [conv_u64_to_f32](#conv_u64_to_f32) |
+| conv_i64_to_f64 | [conv_i64_to_f64](#conv_i64_to_f64) |
+| conv_u64_to_f64 | [conv_u64_to_f64](#conv_u64_to_f64) |
+| cast_f32_to_i64 | [cast_f32_to_i64](#cast_f32_to_i64) |
+| cast_f32_to_u64 | [cast_f32_to_u64](#cast_f32_to_u64) |
+| cast_f64_to_i64 | [cast_f64_to_i64](#cast_f64_to_i64) |
+| cast_f64_to_u64 | [cast_f64_to_u64](#cast_f64_to_u64) |
 | extern | [extern](#extern) |
 | array_definition | [array definition](#array-definition) |
 | zero_register | [zero a register](#zero-a-register) |
@@ -558,7 +572,7 @@ this template also used srl.
 ```asm
     .text 
     ___label_srl_operation:
-    srl t2, t0, t1
+    sraw t2, t0, t1
 ```
 
 ## boolean operation
@@ -592,11 +606,11 @@ template for -var0
 template for -var0
 
 - input: t1
-- output: t1
+- output: t0
 
 ```asm
     .text
-    sub t1, x0, t1
+    sub t0, x0, t1
 ```
 
 ## inc
@@ -658,12 +672,12 @@ template for var0-- and the value is stored in register
 template for bitwise not operation
 
 - input : t0
-- output: t0
+- output: t1
 
 ```asm
     .text
     __label_bitwise_not_template:
-    xori t0, t0, -1
+    xori t1, t0, -1
 ```
 
 ## logic_not
@@ -671,15 +685,11 @@ template for bitwise not operation
 template for logic not operation
 
 - input: t0
-- output: t0
+- output: t1
 
 ```asm
     .text
-    xori t0, t0, -1
-    beq t0, x0, __logic_not_end
-    li t0, 1
-__logic_not_end:
-
+    sltiu t1, t0, 1
 ```
 
 ## load id
@@ -986,7 +996,7 @@ handle the right assgin operator, the t1 is the address of the j, and the value 
     .text
     __label__right_assign_template:
     lw t0, 0(t1)
-    srl t0, t0, t2
+    sraw t0, t0, t2
     sw t0, 0(t1)
 ```
 
@@ -1000,7 +1010,7 @@ handle the right assgin operator, and the value of i (or constant 2) is loaded t
 ```asm
     .text
     __label__right_no_reg_assign_template:
-    srl t0, t0, t2
+    sraw t0, t0, t2
 
 ```
 
@@ -1245,6 +1255,150 @@ move value in one register into another register
 
     .text
     mv t1, t0
+```
+
+## conv_int8
+
+- input: t0
+- output: t3
+
+```asm
+    .text
+    slli t3, t0, 56
+    srai t3, t3, 56
+```
+
+## conv_uint8
+
+- input: t0
+- output: t3
+
+```asm
+    .text
+    andi t3, t0, 255
+```
+
+## conv_int16
+
+- input: t0
+- output: t3
+
+```asm
+    .text
+    slli t3, t0, 48
+    srai t3, t3, 48
+```
+
+## conv_uint16
+
+- input: t0
+- output: t3
+
+```asm
+    .text
+    slli t3, t0, 48
+    srli t3, t3, 48
+```
+
+## conv_int32
+
+- input: t0
+- output: t3
+
+```asm
+    .text
+    addiw t3, t0, 0
+```
+
+## conv_uint32
+
+- input: t0
+- output: t3
+
+```asm
+    .text
+    slli t3, t0, 32
+    srli t3, t3, 32
+```
+
+## conv_i64_to_f32
+
+- input: t0
+- output: ft0
+
+```asm
+    .text
+    fcvt.s.l ft0, t0
+```
+
+## conv_u64_to_f32
+
+- input: t0
+- output: ft0
+
+```asm
+    .text
+    fcvt.s.lu ft0, t0
+```
+
+## conv_i64_to_f64
+
+- input: t0
+- output: ft0
+
+```asm
+    .text
+    fcvt.d.l ft0, t0
+```
+
+## conv_u64_to_f64
+
+- input: t0
+- output: ft0
+
+```asm
+    .text
+    fcvt.d.lu ft0, t0
+```
+
+## cast_f32_to_i64
+
+- input: ft0
+- output: t3
+
+```asm
+    .text
+    fcvt.l.s t3, ft0
+```
+
+## cast_f32_to_u64
+
+- input: ft0
+- output: t3
+
+```asm
+    .text
+    fcvt.lu.s t3, ft0
+```
+
+## cast_f64_to_i64
+
+- input: ft0
+- output: t3
+
+```asm
+    .text
+    fcvt.l.d t3, ft0
+```
+
+## cast_f64_to_u64
+
+- input: ft0
+- output: t3
+
+```asm
+    .text
+    fcvt.lu.d t3, ft0
 ```
 
 ## extern

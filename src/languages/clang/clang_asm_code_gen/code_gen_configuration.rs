@@ -17,6 +17,7 @@ fn load_code_snippet_archive() -> CodeSnippetArchive {
     snippets.add_snippets(SnippetKey::Short.into(), CodeSnippet::vec_from_markdown(include_str!("../code_snippets/clang_asm_mapping_short.md")).unwrap());
     snippets.add_snippets(SnippetKey::UShort.into(), CodeSnippet::vec_from_markdown(include_str!("../code_snippets/clang_asm_mapping_ushort.md")).unwrap());
     snippets.add_snippets(SnippetKey::Long.into(), CodeSnippet::vec_from_markdown(include_str!("../code_snippets/clang_asm_mapping_long.md")).unwrap());
+    snippets.add_snippets(SnippetKey::ULong.into(), CodeSnippet::vec_from_markdown(include_str!("../code_snippets/clang_asm_mapping_ulong.md")).unwrap());
     snippets.add_snippets(SnippetKey::String.into(), CodeSnippet::vec_from_markdown(include_str!("../code_snippets/clang_asm_mapping_string.md")).unwrap());
 
     snippets

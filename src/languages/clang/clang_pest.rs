@@ -556,30 +556,32 @@ impl ASTItemTrait for DeclatorOrAbstractDeclarator {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeName {
-    specifiers_qualifiers: TypeSpecifier,
+    specifiers_qualifiers: Vec<TypeSpecifier>,
     abstractor_declarator: Option<AbstractDeclarator>,
     ast_item : ASTItem,
 }
 impl TypeName {
     pub fn from_pair(pair: &Pair<Rule>, context:&mut CodeGenContext) -> Result<Self, CLangError> {
-        assert_eq!(pair.as_rule(), Rule::type_name); //ensure it is rule:type_name
+        assert!(matches!(pair.as_rule(), Rule::type_name | Rule::cast_type_name));
 
         let ast_item = ASTItem::new(pair.line_col().into());
         let mut type_name = TypeName {
-            specifiers_qualifiers: TypeSpecifier::Const(ASTItem::default()), //for initial value
+            specifiers_qualifiers: vec![],
             abstractor_declarator: None,
             ast_item,
         };
 
         for inner_pair in pair.to_owned().into_inner() {
             match inner_pair.as_rule() {
-                Rule::specifier_qualifier_list => {
-                    // collect inner pairs so we can inspect and reuse them
-                    let inners: Vec<Pair<Rule>> = inner_pair.into_inner().collect();
-                    let inner_count = inners.len();
-                    assert!(inner_count == 1); //only one specifier_qualifier_list, other cases will need to be handled
-                    let ty_pair = &inners[0];
-                    type_name.specifiers_qualifiers = TypeSpecifier::from_pair(ty_pair, context)?;
+                Rule::specifier_qualifier_list | Rule::cast_specifier_qualifier_list => {
+                    let mut specs = Vec::new();
+                    for ty_pair in inner_pair.into_inner() {
+                        specs.push(TypeSpecifier::from_pair(&ty_pair, context)?);
+                    }
+                    if specs.is_empty() {
+                        return Err(CLangError::ParsingConversionError);
+                    }
+                    type_name.specifiers_qualifiers = specs;
                 }
                 Rule::abstract_declarator => {
                     type_name.abstractor_declarator =
@@ -597,13 +599,21 @@ impl TypeName {
         Ok(type_name)
     }
 
-    pub fn get_specifiers_qualifiers(&self) -> &TypeSpecifier {
+    pub fn get_specifiers_qualifiers(&self) -> &Vec<TypeSpecifier> {
         &self.specifiers_qualifiers
     }
 
+    pub fn get_abstract_declarator(&self) -> Option<&AbstractDeclarator> {
+        self.abstractor_declarator.as_ref()
+    }
+
     pub fn get_type_string(&self) -> Option<String> {
-        self.get_specifiers_qualifiers().
-            get_type_name_string()
+        let ty: crate::languages::clang::clang_types::CLangTypes = self.into();
+        if ty.is_invalid_type() || ty.is_none_type() {
+            None
+        } else {
+            Some(ty.to_string())
+        }
     }
 
     pub fn get_ast_item(&self) -> &ASTItem {
@@ -621,7 +631,9 @@ impl TypeName {
     pub fn get_children(&mut self) -> Vec<CLangItem> {
         let mut r = vec![];
 
-        r.push((&mut self.specifiers_qualifiers).into());
+        for s in self.specifiers_qualifiers.iter_mut() {
+            r.push(s.into());
+        }
         if let Some(n) = self.abstractor_declarator.as_mut() {
             r.push(n.into());
         }
@@ -630,7 +642,9 @@ impl TypeName {
     }
 
     pub fn access_children(&mut self, context:&mut CodeGenContext) { 
-        self.specifiers_qualifiers.access_children(context);
+        for s in self.specifiers_qualifiers.iter_mut() {
+            s.access_children(context);
+        }
         if let Some(n) = self.abstractor_declarator.as_mut() {
             n.access_children(context);
         }
@@ -641,8 +655,12 @@ impl TypeName {
 
 impl Display for TypeName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut r = String::default();
-        r.push_str(&format!("{}", self.specifiers_qualifiers));
+        let specs = self.specifiers_qualifiers
+            .iter()
+            .map(|s| format!("{s}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut r = specs;
         if let Some(n) = &self.abstractor_declarator {
             r.push_str(&format!("{}", n));
         }
