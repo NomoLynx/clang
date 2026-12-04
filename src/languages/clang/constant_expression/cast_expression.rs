@@ -7,7 +7,7 @@ use crate::languages::clang::clang_asm_code_gen::code_gen_context::CodeGenContex
 use crate::languages::clang::clang_error::CLangError;
 use crate::languages::clang::clang_types::CLangTypes;
 use crate::languages::clang::clang_pest::*;
-use crate::languages::clang::{ASTItem, CLangItem, constant_expression::*};
+use crate::languages::clang::{ASTItem, CLangItem, constant_expression::*, tanry_expression::{Expression, TanryExpression}};
 use crate::languages::clang::clang_pest::TypeName;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,19 +18,57 @@ pub struct CastExpression {
 }
 
 impl CastExpression {
+    fn parse_cast_operand(pair: &Pair<Rule>, context: &mut CodeGenContext) -> Result<ConstantExpression, CLangError> {
+        let ast_item = ASTItem::new(pair.line_col().into());
+        match pair.as_rule() {
+            Rule::constant_expression => ConstantExpression::from_pair(pair, context),
+            Rule::cast_constant_expression => {
+                let inner = pair.to_owned().into_inner().next()
+                    .ok_or(CLangError::ParsingConversionError)?;
+                match inner.as_rule() {
+                    Rule::sizeof_expression => {
+                        let sz = SizeOfExpression::from_pair(&inner, context)?;
+                        Ok(ConstantExpression::Sizeof(ast_item, Box::new(sz)))
+                    }
+                    Rule::cast_expression => {
+                        let c = CastExpression::from_pair(&inner, context)?;
+                        Ok(ConstantExpression::Cast(ast_item, Box::new(c)))
+                    }
+                    Rule::cast_atom_expr => {
+                        let inner_loc = ASTItem::new(inner.line_col().into());
+                        let expr = Expression::from_pair(&inner, context)?;
+                        let tanry = TanryExpression::from_expression(expr, inner_loc.clone());
+                        let const_tanry = ConstantExpression_Tanry::new(tanry, vec![], inner_loc);
+                        Ok(ConstantExpression::Tanry(ast_item, const_tanry))
+                    }
+                    _ => Err(CLangError::MissingCase(
+                        file!().to_string(),
+                        line!() as usize,
+                        format!("Unexpected rule in cast_constant_expression: {:?}", inner.as_rule()),
+                    )),
+                }
+            }
+            _ => Err(CLangError::MissingCase(
+                file!().to_string(),
+                line!() as usize,
+                format!("Unexpected cast operand rule: {:?}", pair.as_rule()),
+            )),
+        }
+    }
+
     pub fn from_pair(pair: &Pair<Rule>, context:&mut CodeGenContext) -> Result<Self, CLangError> { 
-        assert_eq!(pair.as_rule(), Rule::cast_expression); //ensure it is Rule::assignment_expression
+        assert_eq!(pair.as_rule(), Rule::cast_expression); //ensure it is Rule::cast_expression
 
         let ast_item = ASTItem::new(pair.line_col().into());
         let inner_pairs = pair.to_owned().into_inner().collect::<Vec<Pair<Rule>>>();
         let pairs = inner_pairs.into_iter().map(|x| (x.as_rule(), x)).collect::<Vec<_>>();
         match pairs.as_slice() {
-            [(Rule::type_name, p), (Rule::constant_expression, p2)] => {
+            [(Rule::type_name | Rule::cast_type_name, p), (_, p2)] => {
                 let type_name = TypeName::from_pair(p, context)?;
-                let constant_expression = ConstantExpression::from_pair(p2, context)?;
+                let constant_expression = Self::parse_cast_operand(p2, context)?;
                 Ok(Self { type_name, constant_expression, ast_item, })
             }
-            _ => Err(CLangError::MissingCase(file!().to_string(), line!() as usize, format!("Missed case in SizeOfExpression {pairs:?}"))),
+            _ => Err(CLangError::MissingCase(file!().to_string(), line!() as usize, format!("Missed case in CastExpression {pairs:?}"))),
         }
     }
 
