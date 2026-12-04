@@ -142,6 +142,7 @@ impl Expression {
         match inner.as_slice() {
             [(Rule::plusplus, p)] |
             [(Rule::minusminus, p)] |
+            [(Rule::addition, p)] |
             [(Rule::subtraction, p)] |
             [(Rule::logic_not, p)] |
             [(Rule::bit_not, p)] |
