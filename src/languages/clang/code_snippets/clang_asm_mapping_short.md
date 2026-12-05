@@ -20,6 +20,7 @@ this file contains short or unsigned short
 | and_assign | [and assign template](#and-assign-template) |
 | xor_assign | [xor assign template](#xor-assign-template) |
 | or_assign | [or assign template](#or-assign-template) |
+| save_value_to_address | [save value to address](#save-value-to-address) |
 | dereference | [dereference](#dereference) |
 | set_local_variable_to_stack | [set local variable to stack](#set-local-variable-to-stack) |
 | push_local_varialbe_with_value_to_stack | [push local varialbe with value to stack](#push-local-varialbe-with-value-to-stack) |
@@ -110,7 +111,9 @@ handle the add assgin operator, the t1 is the address of the j, and the value of
     __label__add_assign_template:
     lh t0, 0(t1)
     add t0, t0, t2
-    sw t0, 0(t1)
+    sh t0, 0(t1)
+    slli t0, t0, 48
+    srai t0, t0, 48
 ```
 
 ## mul assign template
@@ -125,7 +128,9 @@ handle the mul assgin operator, the t1 is the address of the j, and the value of
     __label__mul_assign_template:
     lh t0, 0(t1)
     mul t0, t0, t2
-    sw t0, 0(t1)
+    sh t0, 0(t1)
+    slli t0, t0, 48
+    srai t0, t0, 48
 ```
 
 ## div assign template
@@ -140,7 +145,9 @@ handle the div assgin operator, the t1 is the address of the j, and the value of
     __label__div_assign_template:
     lh t0, 0(t1)
     div t0, t0, t2
-    sw t0, 0(t1)
+    sh t0, 0(t1)
+    slli t0, t0, 48
+    srai t0, t0, 48
 ```
 
 ## mod assign template
@@ -155,7 +162,9 @@ handle the rem assgin operator, the t1 is the address of the j, and the value of
     __label__rem_assign_template:
     lh t0, 0(t1)
     rem t0, t0, t2
-    sw t0, 0(t1)
+    sh t0, 0(t1)
+    slli t0, t0, 48
+    srai t0, t0, 48
 ```
 
 ## sub assign template
@@ -170,7 +179,9 @@ handle the sub assgin operator, the t1 is the address of the j, and the value of
     __label__sub_assign_template:
     lh t0, 0(t1)
     sub t0, t0, t2
-    sw t0, 0(t1)
+    sh t0, 0(t1)
+    slli t0, t0, 48
+    srai t0, t0, 48
 ```
 
 ## left assign template
@@ -185,7 +196,9 @@ handle the left assgin operator, the t1 is the address of the j, and the value o
     __label__left_assign_template:
     lh t0, 0(t1)
     sll t0, t0, t2
-    sw t0, 0(t1)
+    sh t0, 0(t1)
+    slli t0, t0, 48
+    srai t0, t0, 48
 ```
 
 ## right assign template
@@ -199,8 +212,10 @@ handle the right assgin operator, the t1 is the address of the j, and the value 
     .text
     __label__right_assign_template:
     lh t0, 0(t1)
-    srl t0, t0, t2
-    sw t0, 0(t1)
+    sra t0, t0, t2
+    sh t0, 0(t1)
+    slli t0, t0, 48
+    srai t0, t0, 48
 ```
 
 ## and assign template
@@ -215,7 +230,9 @@ handle the and assgin operator, the t1 is the address of the j, and the value of
     __label__and_assign_template:
     lh t0, 0(t1)
     and t0, t0, t2
-    sw t0, 0(t1)
+    sh t0, 0(t1)
+    slli t0, t0, 48
+    srai t0, t0, 48
 ```
 
 ## xor assign template
@@ -230,7 +247,9 @@ handle the xor assgin operator, the t1 is the address of the j, and the value of
     __label__xor_assign_template:
     lh t0, 0(t1)
     xor t0, t0, t2
-    sw t0, 0(t1)
+    sh t0, 0(t1)
+    slli t0, t0, 48
+    srai t0, t0, 48
 ```
 
 ## or assign template
@@ -245,19 +264,31 @@ handle the or assgin operator, the t1 is the address of the j, and the value of 
     __label__or_assign_template:
     lh t0, 0(t1)
     or t0, t0, t2
-    sw t0, 0(t1)
+    sh t0, 0(t1)
+    slli t0, t0, 48
+    srai t0, t0, 48
 ```
 
-## dereference
+## save value to address
 
-deference a value, the input is register holding an address, and the output is the same. The output will hold the value of the address
-
-- input: t0
+- input : t1, t0
 - output: t0
 
 ```asm
     .text 
-    lh t0, 0(t0)
+    sh t0, 0(t1)
+```
+
+## dereference
+
+deference a value, the input is register holding an address, and the output holds the value of the address
+
+- input: t0
+- output: t1
+
+```asm
+    .text 
+    lh t1, 0(t0)
 ```
 
 ## set local variable to stack
@@ -278,7 +309,8 @@ this code snippet is to push local variable in register with initial value onto 
 
 ```asm
     .text
-    pushby t1, t0
+    addi t1, t1, -2
+    sh t0, 0(t1)
 ```
 
 ## save local variable value
