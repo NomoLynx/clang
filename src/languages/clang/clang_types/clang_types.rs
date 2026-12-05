@@ -389,6 +389,10 @@ impl CLangTypes {
                     panic!("cannot dereference type {self:?} with level {n}");
                 }
             }
+            UnaryOperator::LogicalNot => CLangTypes::Int32,
+            UnaryOperator::Plus | UnaryOperator::Minus | UnaryOperator::BitwiseNot => {
+                self.integer_promoted_type()
+            }
             _ => self.clone(),
         };
 
@@ -562,6 +566,8 @@ impl CLangTypes {
         match s.to_lowercase().as_str() {
             "void" => CLangTypes::Void,
             "char" => CLangTypes::Char,
+            "unsigned char" => CLangTypes::UChar,
+            "signed char" => CLangTypes::Byte,
             "int" => CLangTypes::Int32,
             "unsigned int" => CLangTypes::UInt32,
             "short" => CLangTypes::Int16,
@@ -781,16 +787,33 @@ mod tests {
     }
 
     #[test]
+    fn c90_multi_keyword_integer_specifiers_resolve_cleanly() {
+        assert_eq!(CLangTypes::from_string("short int"), CLangTypes::Int16);
+        assert_eq!(CLangTypes::from_string("unsigned short int"), CLangTypes::UInt16);
+        assert_eq!(CLangTypes::from_string("signed short int"), CLangTypes::Int16);
+        assert_eq!(CLangTypes::from_string("long int"), CLangTypes::Int64);
+        assert_eq!(CLangTypes::from_string("unsigned long"), CLangTypes::UInt64);
+        assert_eq!(CLangTypes::from_string("unsigned long int"), CLangTypes::UInt64);
+        assert_eq!(CLangTypes::from_string("unsigned"), CLangTypes::UInt32);
+        assert_eq!(CLangTypes::from_string("signed"), CLangTypes::Int32);
+        assert_eq!(CLangTypes::from_string("signed char"), CLangTypes::Byte);
+        assert_eq!(CLangTypes::from_string("unsigned char"), CLangTypes::UChar);
+        assert_eq!(CLangTypes::from_string("signed unsigned int"), CLangTypes::Invalid);
+    }
+
+    #[test]
     fn c90_parse_suffixes_and_unary_cast_precedence() {
         let mut ctx = crate::languages::clang::clang_asm_code_gen::CodeGenContext::default();
         let src = "
             long f(short a, short b) { return (long)a / b; }
+            unsigned short int showbug(unsigned short int *a, unsigned short int *b) { *a += *b - 8; return (*a >= 8); }
+            unsigned int buggy(unsigned int *param) { return - *param + +1U; }
             int add1(int a) { return (a) + 1; }
             int main(void) { return (f(-32768, -1) == 32768L && add1(10) == 11) ? 42 : 1; }
         ";
         let prog = crate::languages::clang::clang_pest::parse_clang(src, &mut ctx)
-            .expect("expected valid ISO C90 cast and suffix snippet to parse");
-        assert_eq!(prog.get_clang_functions().len(), 3);
+            .expect("expected valid ISO C90 cast, multi-keyword, and chained unary snippet to parse");
+        assert_eq!(prog.get_clang_functions().len(), 5);
     }
 }
 
@@ -871,7 +894,17 @@ impl From<&mut TypeSpecifier> for CLangTypes {
 
 impl From<&TypeName> for CLangTypes {
     fn from(ty: &TypeName) -> Self {
-        ty.get_specifiers_qualifiers().into()
+        let mut base: CLangTypes = ty.get_specifiers_qualifiers().into();
+        if let Some(abs_decl) = ty.get_abstract_declarator() {
+            let ptr_level = abs_decl.get_pointer_level();
+            if ptr_level > 0 {
+                base = match base {
+                    CLangTypes::Pointer(existing, inner) => CLangTypes::Pointer(existing + ptr_level, inner),
+                    other => CLangTypes::make_pointer_type(other, ptr_level as usize),
+                };
+            }
+        }
+        base
     }
 }
 
@@ -880,29 +913,72 @@ impl From<&Vec<TypeSpecifier>> for CLangTypes {
         let real_types = value.iter().filter(|x| x.is_real_type())
                                                 .collect::<Vec<_>>();
         let has_unsigned = value.iter().any(|x| x.is_unsigned());
-        let pointer_level = value.iter().filter(|x| x.is_pointer())
-                                                        .map(|x| x.get_pointer_level())
-                                                        .nth(0)
-                                                        .unwrap_or(0);
+        let has_signed = value.iter().any(|x| x.is_signed());
+        let pointer_level: u8 = value.iter()
+            .filter(|x| x.is_pointer())
+            .map(|x| x.get_pointer_level())
+            .sum();
+
+        if has_unsigned && has_signed {
+            return CLangTypes::Invalid;
+        }
+
         let base_type = match real_types.as_slice() {
-            [TypeSpecifier::TypeAlias(_, n)] => CLangTypes::TypeAlias(n.clone(), None),
-            [TypeSpecifier::Char(_)] => if has_unsigned { CLangTypes::UChar } else { CLangTypes::Char },
-            [TypeSpecifier::Int(_)] => if has_unsigned { CLangTypes::UInt32} else { CLangTypes::Int32 }
-            [TypeSpecifier::Short(_)] => if has_unsigned { CLangTypes::UInt16 } else { CLangTypes::Int16 },
-            [TypeSpecifier::Long(_)] => if has_unsigned { CLangTypes::Int64 } else {  CLangTypes::Int64 },
-            [TypeSpecifier::Float(_)] => CLangTypes::Float32,
-            [TypeSpecifier::Double(_)] => CLangTypes::Float64,
-            [TypeSpecifier::Void(_)] => CLangTypes::Void,
-            [TypeSpecifier::EnumSpecifier(_, n)] => CLangTypes::Enum(n.clone(), None),
-            [TypeSpecifier::StructOrUnionSpecifier(_, n)] => 
-                if n.is_struct() { CLangTypes::Struct(n.clone(), None) } 
-                else { CLangTypes::Union(n.clone(), None) },
-            [] => CLangTypes::Void,
+            [TypeSpecifier::TypeAlias(_, n)] if !has_unsigned && !has_signed => {
+                CLangTypes::TypeAlias(n.clone(), None)
+            }
+            [TypeSpecifier::Char(_)] => {
+                if has_unsigned {
+                    CLangTypes::UChar
+                } else if has_signed {
+                    CLangTypes::Byte
+                } else {
+                    CLangTypes::Char
+                }
+            }
+            [TypeSpecifier::Int(_)] => {
+                if has_unsigned { CLangTypes::UInt32 } else { CLangTypes::Int32 }
+            }
+            [TypeSpecifier::Short(_)]
+            | [TypeSpecifier::Short(_), TypeSpecifier::Int(_)]
+            | [TypeSpecifier::Int(_), TypeSpecifier::Short(_)] => {
+                if has_unsigned { CLangTypes::UInt16 } else { CLangTypes::Int16 }
+            }
+            [TypeSpecifier::Long(_)]
+            | [TypeSpecifier::Long(_), TypeSpecifier::Int(_)]
+            | [TypeSpecifier::Int(_), TypeSpecifier::Long(_)] => {
+                if has_unsigned { CLangTypes::UInt64 } else { CLangTypes::Int64 }
+            }
+            [TypeSpecifier::Float(_)] if !has_unsigned && !has_signed => CLangTypes::Float32,
+            [TypeSpecifier::Double(_)]
+            | [TypeSpecifier::Long(_), TypeSpecifier::Double(_)]
+            | [TypeSpecifier::Double(_), TypeSpecifier::Long(_)]
+                if !has_unsigned && !has_signed => CLangTypes::Float64,
+            [TypeSpecifier::Void(_)] if !has_unsigned && !has_signed => CLangTypes::Void,
+            [TypeSpecifier::EnumSpecifier(_, n)] if !has_unsigned && !has_signed => {
+                CLangTypes::Enum(n.clone(), None)
+            }
+            [TypeSpecifier::StructOrUnionSpecifier(_, n)] if !has_unsigned && !has_signed => {
+                if n.is_struct() {
+                    CLangTypes::Struct(n.clone(), None)
+                } else {
+                    CLangTypes::Union(n.clone(), None)
+                }
+            }
+            [] => {
+                if has_unsigned {
+                    CLangTypes::UInt32
+                } else if has_signed || !value.is_empty() {
+                    CLangTypes::Int32
+                } else {
+                    CLangTypes::Void
+                }
+            }
             _ => {
                 for ty in real_types.iter() {
                     warn_string(format!("Unsupported type specifier '{ty:?}'"));
                 }
-                todo!("not supported type {real_types:?} with unsigned = {has_unsigned} and pointer level = {pointer_level}");
+                return CLangTypes::Invalid;
             }
         };
 

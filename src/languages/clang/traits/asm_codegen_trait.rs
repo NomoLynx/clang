@@ -48,6 +48,41 @@ fn assignment_expr_clang_type(assign: &AssignmentExpression) -> CLangTypes {
     }
 }
 
+fn is_current_fn_param_reg(reg: &str, ast_item: &ASTItem) -> bool {
+    ast_item
+        .get_current_function()
+        .map(|func| {
+            func.get_parameters().iter().any(|param| {
+                param
+                    .get_var_name()
+                    .and_then(|name| ast_item.get_parameter_symbol_entry(&name))
+                    .map(|entry| {
+                        entry
+                            .get_storage_location()
+                            .iter()
+                            .any(|loc| loc.get_register_name() == Some(reg))
+                    })
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn can_mutate_output_in_place(code: &CodeSnippet, out_reg: &str, ast_item: &ASTItem) -> bool {
+    if out_reg.is_empty() || out_reg == "x0" || out_reg == "zero" || out_reg.starts_with('s') {
+        return false;
+    }
+    if out_reg.starts_with('t') {
+        return true;
+    }
+    !is_current_fn_param_reg(out_reg, ast_item)
+        && code
+            .get_impacted_regs_as_registerset()
+            .get_register_alias_name()
+            .iter()
+            .any(|r| r == out_reg)
+}
+
 fn emit_value_conversion(
     source_type: &CLangTypes,
     target_type: &CLangTypes,
@@ -150,7 +185,7 @@ fn emit_value_conversion(
 
         if let Some(tpl) = conv_tpl_opt {
             let in_reg = expr_code.get_output_register_names().first().cloned().unwrap_or_default();
-            if in_reg.starts_with('t') {
+            if can_mutate_output_in_place(&expr_code, &in_reg, ast_item) {
                 let mut inplace = expr_code;
                 match tpl {
                     "conv_int8" => {
@@ -522,7 +557,8 @@ impl AsmCodeGenTrait for Declaration {
             else {
                 for item in self.get_variable_init_values() {  //variable init has type definition already
                     let var_name = item.get_id_name();
-                    let var_type = resolve_clang_type_for_usage(self.get_type(), self.get_ast_item());
+                    let decl_data_type = self.get_declarator_data_type(item);
+                    let var_type = resolve_clang_type_for_usage(&decl_data_type, self.get_ast_item());
                     let ast_item = item.get_ast_item();
                     let symbol_item_entry = symbol_table.get_var_storage_location(&var_name);
                     match symbol_item_entry {
@@ -607,10 +643,12 @@ impl AsmCodeGenTrait for Declaration {
                                     if item.has_initializer() {
                                         assert!(item.get_init().len() == 1);
                                         let init_declarator = item.get_init().first().unwrap();
+                                        let init_type = resolve_clang_type_for_usage(&assignment_expr_clang_type(init_declarator), ast_item);
                                         // generate code to load value to the register and assign output register to the local var register
                                         // assumption: init code won't use the local var register
                                         init_declarator.generate_code(context)?;
-                                        let mut init_code = context.get_code_snippet().clone();
+                                        let raw_init_code = context.get_code_snippet().clone();
+                                        let mut init_code = emit_value_conversion(&init_type, &var_type, raw_init_code, ast_item, context)?;
                                         if init_code.get_output_register_names().len() == 1 {
                                             let output_reg_name = init_code.get_output_register_names().first().unwrap().to_string();
                                             if !symbol_table.is_fixed_register(&output_reg_name) {
@@ -961,8 +999,15 @@ impl AsmCodeGenTrait for Statement {
                                                         else { context.get_code("function_return", ast_item)? };
                         match m.as_slice() {
                             [a] => {
+                                let expr_type = resolve_clang_type_for_usage(&assignment_expr_clang_type(a), ast_item);
+                                let ret_type = resolve_clang_type_for_usage(current_function.get_return_type(), ast_item);
                                 a.generate_code(context)?;
-                                let expr = context.get_code_snippet().clone();
+                                let raw_expr = context.get_code_snippet().clone();
+                                let expr = if !current_function.is_main_function() && !ret_type.is_void() {
+                                    emit_value_conversion(&expr_type, &ret_type, raw_expr, ast_item, context)?
+                                } else {
+                                    raw_expr
+                                };
                                 let register_names = expr.get_output_register_names().clone();
                                 match register_names.as_slice() {
                                     [n] => {
@@ -1833,9 +1878,28 @@ impl AsmCodeGenTrait for Expression {
                         Ok(())
                     }
                     UnaryOperator::BitwiseNot => {
+                        let raw_type = resolve_clang_type_for_usage(&v.get_clang_type(), ast_item);
+                        let promoted = raw_type.integer_promoted_type();
                         v.generate_code(context)?;
-                        let const_code = context.get_code_snippet().clone();
-                        let mut r = context.get_code("bitwise_not", ast_item)?;  // float cannot perform bitwise not, so no need to handle the float case here
+                        let raw_code = context.get_code_snippet().clone();
+                        let mut const_code = emit_value_conversion(&raw_type, &promoted, raw_code, ast_item, context)?;
+                        let in_reg = const_code.get_output_register_names().first().cloned().unwrap_or_default();
+                        if can_mutate_output_in_place(&const_code, &in_reg, ast_item) {
+                            const_code.add_asm_inc("xori", vec![Some(&in_reg), Some(&in_reg), Some("-1")])?;
+                            if promoted == CLangTypes::UInt32 {
+                                const_code.add_asm_inc("slli", vec![Some(&in_reg), Some(&in_reg), Some("32")])?;
+                                const_code.add_asm_inc("srli", vec![Some(&in_reg), Some(&in_reg), Some("32")])?;
+                            }
+                            const_code.set_debug_info(&format!("{self}"));
+                            context.set_code_snippet(const_code);
+                            return Ok(());
+                        }
+                        let mut r = context.get_code2(&(&promoted).into(), "bitwise_not", ast_item)?;
+                        r.move_register_from(
+                            const_code.get_impacted_regs_as_registerset() + const_code.get_output_register_as_registerset(),
+                            [].into(),
+                            context,
+                        )?;
                         r.get_input_registers_from(vec![&const_code], context)?;
                         r.insert_at_beginning(vec![const_code]);
                         r.set_debug_info(&format!("{self}"));
@@ -1844,8 +1908,20 @@ impl AsmCodeGenTrait for Expression {
                     }
                     UnaryOperator::LogicalNot => {
                         v.generate_code(context)?;
-                        let const_code = context.get_code_snippet().clone();
+                        let mut const_code = context.get_code_snippet().clone();
+                        let in_reg = const_code.get_output_register_names().first().cloned().unwrap_or_default();
+                        if can_mutate_output_in_place(&const_code, &in_reg, ast_item) {
+                            const_code.add_asm_inc("sltiu", vec![Some(&in_reg), Some(&in_reg), Some("1")])?;
+                            const_code.set_debug_info(&format!("{self}"));
+                            context.set_code_snippet(const_code);
+                            return Ok(());
+                        }
                         let mut r = context.get_code("logic_not", ast_item)?;    // float cannot perform logical not, so no need to handle the float case here
+                        r.move_register_from(
+                            const_code.get_impacted_regs_as_registerset() + const_code.get_output_register_as_registerset(),
+                            [].into(),
+                            context,
+                        )?;
                         r.get_input_registers_from(vec![&const_code], context)?;
                         r.insert_at_beginning(vec![const_code]);
                         r.set_debug_info(&format!("{self}"));
@@ -1943,10 +2019,31 @@ impl AsmCodeGenTrait for Expression {
                     UnaryOperator::Minus => {
                         // Unary minus is a pure value operation. Generate operand in normal
                         // expression mode so l-values are loaded from memory before negation.
+                        let raw_type = resolve_clang_type_for_usage(&v.get_clang_type(), ast_item);
+                        let promoted = raw_type.integer_promoted_type();
                         v.generate_code(context)?;
-                        let const_code = context.get_code_snippet().clone();
+                        let raw_code = context.get_code_snippet().clone();
+                        let mut const_code = emit_value_conversion(&raw_type, &promoted, raw_code, ast_item, context)?;
+                        let in_reg = const_code.get_output_register_names().first().cloned().unwrap_or_default();
+                        if can_mutate_output_in_place(&const_code, &in_reg, ast_item) {
+                            if promoted == CLangTypes::UInt32 {
+                                const_code.add_asm_inc("subw", vec![Some(&in_reg), Some("x0"), Some(&in_reg)])?;
+                                const_code.add_asm_inc("slli", vec![Some(&in_reg), Some(&in_reg), Some("32")])?;
+                                const_code.add_asm_inc("srli", vec![Some(&in_reg), Some(&in_reg), Some("32")])?;
+                            } else {
+                                const_code.add_asm_inc("sub", vec![Some(&in_reg), Some("x0"), Some(&in_reg)])?;
+                            }
+                            const_code.set_debug_info(&format!("{self}"));
+                            context.set_code_snippet(const_code);
+                            return Ok(());
+                        }
 
-                        let mut neg_code = context.get_code( "neg_no_save", ast_item)?;  // float cannot perform -, so no need to handle the float case here
+                        let mut neg_code = context.get_code2(&(&promoted).into(), "neg_no_save", ast_item)?;
+                        neg_code.move_register_from(
+                            const_code.get_impacted_regs_as_registerset() + const_code.get_output_register_as_registerset(),
+                            [].into(),
+                            context,
+                        )?;
                         neg_code.get_input_registers_from(vec![&const_code], context)?;
                         neg_code.insert_at_beginning(vec![const_code]);
                         neg_code.set_debug_info(&format!("{self}"));
@@ -1954,7 +2051,12 @@ impl AsmCodeGenTrait for Expression {
                         Ok(())
                     }
                     UnaryOperator::Plus => {
-                        // + to an expression does not do anything, so just return Ok(())
+                        let raw_type = resolve_clang_type_for_usage(&v.get_clang_type(), ast_item);
+                        let promoted = raw_type.integer_promoted_type();
+                        v.generate_code(context)?;
+                        let raw_code = context.get_code_snippet().clone();
+                        let promoted_code = emit_value_conversion(&raw_type, &promoted, raw_code, ast_item, context)?;
+                        context.set_code_snippet(promoted_code);
                         Ok(())
                     }
                 }
@@ -2088,20 +2190,20 @@ impl AsmCodeGenTrait for AssignmentExpression {
                 a.generate_code(context)?;
                 let mut left_code = context.get_code_snippet().clone();
 
-                let (snippet_key, a_conv, b_conv) = 
-                    context.get_snippet_key_and_conversion_code_for_assignment(
-                        Some(&a_type), 
-                        Some(&b_type),
-                            ast_item);
-
-                context.append_conversion_code(&mut right_code, b_conv)?;
-                context.append_conversion_code(&mut left_code, a_conv)?;
+                let snippet_key: SnippetKey = (&a_type).into();
+                if op_name == "SimpleAssign" && (is_reg_used || a_type.is_floating_point_type() || b_type.is_floating_point_type()) {
+                    right_code = emit_value_conversion(&b_type, &a_type, right_code, ast_item, context)?;
+                } else if a_type.is_floating_point_type() && b_type != a_type {
+                    right_code = emit_value_conversion(&b_type, &a_type, right_code, ast_item, context)?;
+                }
 
                 match ty {
                     CLangTypes::Char |   //char is considred to be number
+                    CLangTypes::UChar |
                     CLangTypes::Float32 |
                     CLangTypes::Float64 |
                     CLangTypes::Int64 |
+                    CLangTypes::UInt64 |
                     CLangTypes::Int16 |
                     CLangTypes::Byte |
                     CLangTypes::UByte |
@@ -2117,6 +2219,12 @@ impl AsmCodeGenTrait for AssignmentExpression {
                                 template.move_register_from(left_code.get_contaminated_registers() + right_code.get_contaminated_registers(), fixed_regs, context)?;
                                 template.get_input_registers_from(vec![&left_code, &right_code], context)?;
                                 template.insert_at_beginning(vec![right_code, left_code]);
+                                if matches!(ty, CLangTypes::Int16 | CLangTypes::UInt16) {
+                                    let reg = template.get_output_register_names().first().unwrap().to_string();
+                                    template.add_asm_inc("slli", vec![Some(&reg), Some(&reg), Some("48")])?;
+                                    let shift_op = if ty == CLangTypes::UInt16 { "srli" } else { "srai" };
+                                    template.add_asm_inc(shift_op, vec![Some(&reg), Some(&reg), Some("48")])?;
+                                }
 
                                 template.append_unique_id_to_label();
                                 context.set_code_snippet(template);
@@ -2144,7 +2252,12 @@ impl AsmCodeGenTrait for AssignmentExpression {
                             template.insert_at_beginning(vec![right_code, left_code]);
 
                             template.append_unique_id_to_label();
-                            context.set_code_snippet(template);
+                            let final_code = if op_name == "SimpleAssign" {
+                                emit_value_conversion(&b_type, &a_type, template, ast_item, context)?
+                            } else {
+                                template
+                            };
+                            context.set_code_snippet(final_code);
                             Ok(())
                         }
                     }
@@ -2184,34 +2297,38 @@ impl AsmCodeGenTrait for AssignmentExpression {
                 }
             }
             ([list@..], b ) => {
-                let b_type = resolve_clang_type_for_usage(&b.get_clang_type(), ast_item);
+                let mut cur_b_type = resolve_clang_type_for_usage(&b.get_clang_type(), ast_item);
                 b.generate_code(context)?;
                 let mut right_code = context.get_code_snippet().clone();
                 for a in list.iter().rev() {
                     let is_reg_used = a.get_ast_item().is_reg_used(a.get_constant_expr_id().as_ref());
                     let a_type = resolve_clang_type_for_usage(&a.get_constant_expr().get_clang_type(), ast_item);
                     a.generate_code(context)?;
-                    let mut left_code = context.get_code_snippet().clone();
+                    let left_code = context.get_code_snippet().clone();
                     let op_name = a.get_operator().get_name();
                     right_code.move_register_from(left_code.get_contaminated_registers(), [].into(), context)?;
 
-                    let (snippet_key, a_conv, b_conv) = 
-                        context.get_snippet_key_and_conversion_code_for_assignment(
-                            Some(&a_type), 
-                            Some(&b_type),
-                                ast_item);
-
-                    context.append_conversion_code(&mut right_code, b_conv)?;
-                    context.append_conversion_code(&mut left_code, a_conv)?;
+                    let snippet_key: SnippetKey = (&a_type).into();
+                    if op_name == "SimpleAssign" && (is_reg_used || a_type.is_floating_point_type() || cur_b_type.is_floating_point_type()) {
+                        right_code = emit_value_conversion(&cur_b_type, &a_type, right_code, ast_item, context)?;
+                    } else if a_type.is_floating_point_type() && cur_b_type != a_type {
+                        right_code = emit_value_conversion(&cur_b_type, &a_type, right_code, ast_item, context)?;
+                    }
 
                     match &a_type {
+                            CLangTypes::Char |
+                            CLangTypes::UChar |
+                            CLangTypes::Float32 |
+                            CLangTypes::Float64 |
                             CLangTypes::Int64 |
+                            CLangTypes::UInt64 |
                             CLangTypes::Int16 |
                             CLangTypes::Byte |
                             CLangTypes::UByte |
                             CLangTypes::UInt16 |
                             CLangTypes::UInt32 |
-                            CLangTypes::Int32 => {
+                            CLangTypes::Int32 |
+                            CLangTypes::Enum(_, _) => {
                                 if is_reg_used {
                                     let template_key = format!("{op_name}NoReg");
                                     if hash.contains_key(&template_key) {  
@@ -2221,6 +2338,12 @@ impl AsmCodeGenTrait for AssignmentExpression {
                                         template.move_register_from(left_code.get_contaminated_registers() + right_code.get_contaminated_registers(), fixed_regs, context)?;
                                         template.get_input_registers_from(vec![&left_code, &right_code], context)?;
                                         template.insert_at_beginning(vec![right_code, left_code]);
+                                        if matches!(a_type, CLangTypes::Int16 | CLangTypes::UInt16) {
+                                            let reg = template.get_output_register_names().first().unwrap().to_string();
+                                            template.add_asm_inc("slli", vec![Some(&reg), Some(&reg), Some("48")])?;
+                                            let shift_op = if a_type == CLangTypes::UInt16 { "srli" } else { "srai" };
+                                            template.add_asm_inc(shift_op, vec![Some(&reg), Some(&reg), Some("48")])?;
+                                        }
 
                                         template.append_unique_id_to_label();
                                         right_code = template;
@@ -2228,7 +2351,7 @@ impl AsmCodeGenTrait for AssignmentExpression {
                                     else { //this is for simple assign operation
                                         let from = right_code.get_output_register_names().first().unwrap().to_string();
                                         let to = left_code.get_output_register_names().first().unwrap().to_string();
-                                        let mut move_code = context.new_move_register_snippet(&a_type.into(), ast_item, &from, &to)?;
+                                        let mut move_code = context.new_move_register_snippet(&snippet_key, ast_item, &from, &to)?;
                                         move_code.insert_at_beginning(vec![right_code]);
                                         right_code = move_code;
                                     }
@@ -2243,7 +2366,11 @@ impl AsmCodeGenTrait for AssignmentExpression {
                                     template.insert_at_beginning(vec![right_code, left_code]);
 
                                     template.append_unique_id_to_label();
-                                    right_code = template;
+                                    right_code = if op_name == "SimpleAssign" {
+                                        emit_value_conversion(&cur_b_type, &a_type, template, ast_item, context)?
+                                    } else {
+                                        template
+                                    };
                                 }                             
                             }
                             CLangTypes::FunctionPointer(_, _, _) |
@@ -2283,6 +2410,7 @@ impl AsmCodeGenTrait for AssignmentExpression {
                                 todo!()
                             }
                         }
+                    cur_b_type = a_type;
                 }
 
                 context.set_code_snippet(right_code);

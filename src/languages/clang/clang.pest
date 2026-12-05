@@ -371,10 +371,10 @@ binary_op = _{
     bit_left_move | bit_right_move | bit_and | bit_or | bit_exclusive_or |
     compare_operators
 }
-unary_op = { plusplus | minusminus | subtraction | logic_not | bit_not | bit_and | pointer }
+unary_op = { plusplus | minusminus | addition | subtraction | logic_not | bit_not | bit_and | pointer }
 post_op = { plusplus | minusminus } 
 atom = _{
-    unary_op? ~ (
+    unary_op* ~ (
   cast_expression |
       bool_value | integer | float | identifier | single_character |
       string |

@@ -598,11 +598,11 @@ template for -var0
 template for -var0
 
 - input: t1
-- output: t1
+- output: t0
 
 ```asm
     .text
-    sub t1, x0, t1
+    sub t0, x0, t1
 ```
 
 ## inc
@@ -664,12 +664,12 @@ template for var0-- and the value is stored in register
 template for bitwise not operation
 
 - input : t0
-- output: t0
+- output: t1
 
 ```asm
     .text
     __label_bitwise_not_template:
-    xori t0, t0, -1
+    xori t1, t0, -1
 ```
 
 ## logic_not
@@ -677,15 +677,11 @@ template for bitwise not operation
 template for logic not operation
 
 - input: t0
-- output: t0
+- output: t1
 
 ```asm
     .text
-    xori t0, t0, -1
-    beq t0, x0, __logic_not_end
-    li t0, 1
-__logic_not_end:
-
+    sltiu t1, t0, 1
 ```
 
 ## load id
