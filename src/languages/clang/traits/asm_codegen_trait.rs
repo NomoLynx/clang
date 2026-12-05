@@ -1,6 +1,6 @@
 use core::panic;
 
-use crate::languages::clang::constant_expression::SizeOfExpression;
+use crate::languages::clang::constant_expression::{CastExpression, SizeOfExpression};
 use crate::languages::clang::constant_expression::clang_const_expression_tanry::CLangConstExpression_Tanry;
 use crate::languages::clang::logic::*;
 use crate::languages::clang::postfix_expression_part::PostfixExpressionPart;
@@ -37,6 +37,180 @@ pub (self) fn clang_type_and_value_to_codesnippet(ty:&CLangTypes, n:&str, contex
         context.set_code_snippet(r);
     }
 
+    Ok(())
+}
+
+fn assignment_expr_clang_type(assign: &AssignmentExpression) -> CLangTypes {
+    if let Some(first_left) = assign.get_left_parts().first() {
+        first_left.get_constant_expr().get_clang_type()
+    } else {
+        assign.get_constant_expr().get_clang_type()
+    }
+}
+
+fn emit_value_conversion(
+    source_type: &CLangTypes,
+    target_type: &CLangTypes,
+    expr_code: CodeSnippet,
+    ast_item: &ASTItem,
+    context: &mut CodeGenContext,
+) -> Result<CodeSnippet, CLangError> {
+    let src = resolve_clang_type_for_usage(source_type, ast_item).get_type_or_embedded_type();
+    let dst = resolve_clang_type_for_usage(target_type, ast_item).get_type_or_embedded_type();
+    if src == dst || dst.is_void() || dst.is_none_type() || dst.is_invalid_type() {
+        return Ok(expr_code);
+    }
+
+    if src.is_floating_point_type() && dst.is_floating_point_type() {
+        let (cat, tpl) = match (&src, &dst) {
+            (CLangTypes::Float32, CLangTypes::Float64) => (SnippetKey::Float, "convert_to_f64"),
+            (CLangTypes::Float64, CLangTypes::Float32) => (SnippetKey::Double, "convert_to_f32"),
+            _ => return Ok(expr_code),
+        };
+        let mut conv = context.get_code_with_debug2(
+            &cat,
+            tpl,
+            &format!("convert {src} to {dst}"),
+            ast_item,
+        )?;
+        let fixed_regs = expr_code.get_output_register_as_registerset();
+        conv.move_register_from(expr_code.get_impacted_regs_as_registerset(), fixed_regs, context)?;
+        conv.get_input_register_from(0, &expr_code, 0, context)?;
+        conv.insert_at_beginning(vec![expr_code]);
+        return Ok(conv);
+    }
+
+    if src.is_floating_point_type() && dst.is_numeric_type() {
+        let cat: SnippetKey = (&src).into();
+        let mut conv = context.get_code_with_debug2(
+            &cat,
+            "cast_to_int",
+            &format!("cast {src} to {dst}"),
+            ast_item,
+        )?;
+        let fixed_regs = expr_code.get_output_register_as_registerset();
+        conv.move_register_from(expr_code.get_impacted_regs_as_registerset(), fixed_regs, context)?;
+        conv.get_input_register_from(0, &expr_code, 0, context)?;
+        conv.insert_at_beginning(vec![expr_code]);
+        if dst == CLangTypes::Int32 {
+            return Ok(conv);
+        }
+        return emit_value_conversion(&CLangTypes::Int32, &dst, conv, ast_item, context);
+    }
+
+    let int_like_src = src.is_integer_type() || src.is_pointer() || src.is_functionpointer();
+    let int_like_dst = dst.is_integer_type() || dst.is_pointer() || dst.is_functionpointer();
+    if int_like_src && int_like_dst {
+        let conv_tpl_opt = match &dst {
+            CLangTypes::Int64 | CLangTypes::UInt64 | CLangTypes::Pointer(_, _) | CLangTypes::FunctionPointer(_, _, _) => None,
+            CLangTypes::Int32 => {
+                if matches!(src, CLangTypes::Byte | CLangTypes::Char | CLangTypes::UByte | CLangTypes::UChar | CLangTypes::Int16 | CLangTypes::UInt16 | CLangTypes::Int32) {
+                    None
+                } else {
+                    Some("conv_int32")
+                }
+            }
+            CLangTypes::UInt32 => {
+                if matches!(src, CLangTypes::UByte | CLangTypes::UChar | CLangTypes::UInt16 | CLangTypes::UInt32) {
+                    None
+                } else {
+                    Some("conv_uint32")
+                }
+            }
+            CLangTypes::Int16 => {
+                if matches!(src, CLangTypes::Byte | CLangTypes::Char | CLangTypes::UByte | CLangTypes::UChar | CLangTypes::Int16) {
+                    None
+                } else {
+                    Some("conv_int16")
+                }
+            }
+            CLangTypes::UInt16 => {
+                if matches!(src, CLangTypes::UByte | CLangTypes::UChar | CLangTypes::UInt16) {
+                    None
+                } else {
+                    Some("conv_uint16")
+                }
+            }
+            CLangTypes::Byte | CLangTypes::Char => {
+                if matches!(src, CLangTypes::Byte | CLangTypes::Char) {
+                    None
+                } else {
+                    Some("conv_int8")
+                }
+            }
+            CLangTypes::UByte | CLangTypes::UChar => {
+                if matches!(src, CLangTypes::UByte | CLangTypes::UChar) {
+                    None
+                } else {
+                    Some("conv_uint8")
+                }
+            }
+            _ => None,
+        };
+
+        if let Some(tpl) = conv_tpl_opt {
+            let in_reg = expr_code.get_output_register_names().first().cloned().unwrap_or_default();
+            if in_reg.starts_with('t') {
+                let mut inplace = expr_code;
+                match tpl {
+                    "conv_int8" => {
+                        inplace.add_asm_inc("slli", vec![Some(&in_reg), Some(&in_reg), Some("56")])?;
+                        inplace.add_asm_inc("srai", vec![Some(&in_reg), Some(&in_reg), Some("56")])?;
+                    }
+                    "conv_uint8" => {
+                        inplace.add_asm_inc("andi", vec![Some(&in_reg), Some(&in_reg), Some("255")])?;
+                    }
+                    "conv_int16" => {
+                        inplace.add_asm_inc("slli", vec![Some(&in_reg), Some(&in_reg), Some("48")])?;
+                        inplace.add_asm_inc("srai", vec![Some(&in_reg), Some(&in_reg), Some("48")])?;
+                    }
+                    "conv_uint16" => {
+                        inplace.add_asm_inc("slli", vec![Some(&in_reg), Some(&in_reg), Some("48")])?;
+                        inplace.add_asm_inc("srli", vec![Some(&in_reg), Some(&in_reg), Some("48")])?;
+                    }
+                    "conv_int32" => {
+                        inplace.add_asm_inc("addiw", vec![Some(&in_reg), Some(&in_reg), Some("0")])?;
+                    }
+                    "conv_uint32" => {
+                        inplace.add_asm_inc("slli", vec![Some(&in_reg), Some(&in_reg), Some("32")])?;
+                        inplace.add_asm_inc("srli", vec![Some(&in_reg), Some(&in_reg), Some("32")])?;
+                    }
+                    _ => {}
+                }
+                return Ok(inplace);
+            }
+
+            let mut conv = context.get_code_with_debug(
+                tpl,
+                &format!("canonicalize {src} to {dst}"),
+                ast_item,
+            )?;
+            conv.move_register_from(
+                expr_code.get_impacted_regs_as_registerset() + expr_code.get_output_register_as_registerset(),
+                [].into(),
+                context,
+            )?;
+            conv.get_input_register_from(0, &expr_code, 0, context)?;
+            conv.insert_at_beginning(vec![expr_code]);
+            return Ok(conv);
+        }
+    }
+
+    Ok(expr_code)
+}
+
+fn emit_cast_expression(
+    cast_expr: &CastExpression,
+    ast_item: &ASTItem,
+    context: &mut CodeGenContext,
+) -> Result<(), CLangError> {
+    let new_type = resolve_clang_type_for_usage(&CLangTypes::from(cast_expr.get_type_name()), ast_item);
+    let expr = cast_expr.get_constant_expr();
+    let source_type = resolve_clang_type_for_usage(&expr.get_clang_type(), ast_item);
+    expr.generate_code(context)?;
+    let expr_code = context.get_code_snippet().clone();
+    let converted = emit_value_conversion(&source_type, &new_type, expr_code, ast_item, context)?;
+    context.set_code_snippet(converted);
     Ok(())
 }
 
@@ -962,8 +1136,13 @@ impl AsmCodeGenTrait for Atom {
             AtomItem::BasicTypeObject(_, v) => {
                 let ty: CLangTypes = v.get_clang_type();
 
-                let n = if ty.is_char() { format!("'{v}'")} 
-                                else { v.to_string() };
+                let n = match v {
+                    crate::languages::clang::basic_value::BasicValue::Char(_) => format!("'{v}'"),
+                    crate::languages::clang::basic_value::BasicValue::UInt64(u) if *u > i64::MAX as u64 => {
+                        format!("{}", *u as i64)
+                    }
+                    _ => v.to_string(),
+                };
 
                 clang_type_and_value_to_codesnippet(&ty, &n, context, ast_item)
             }
@@ -1097,6 +1276,9 @@ impl AsmCodeGenTrait for Atom {
             AtomItem::TanryExpression(_, n) => {
                 n.generate_code(context)
             }
+            AtomItem::CastExpression(item_ast, n) => {
+                emit_cast_expression(n, item_ast, context)
+            }
         }
     }
 }
@@ -1115,10 +1297,10 @@ impl AsmCodeGenTrait for Expression {
                 
                 let m_type = resolve_clang_type_for_usage(&m.get_clang_type(), ast_item);
                 let n_type = resolve_clang_type_for_usage(&n.get_clang_type(), ast_item);
-                let (snippet_key, m_conv, n_conv) = 
+                let (fallback_snippet_key, m_conv, n_conv) = 
                     context.get_snippet_key_and_conversion_code_for_assignment(Some(&m_type), Some(&n_type), ast_item);
                 
-                let hash = context.get_instruction_mapping();
+                let hash = context.get_instruction_mapping().clone();
                 match op {
                     LangOperators::BitLeftMove |
                     LangOperators::BitRightMove |
@@ -1140,8 +1322,25 @@ impl AsmCodeGenTrait for Expression {
                         let mut a = context.get_code_snippet().clone();
                         n.generate_code(context)?;
                         let mut b = context.get_code_snippet().clone();
-                        context.append_conversion_code(&mut a, m_conv)?;
-                        context.append_conversion_code(&mut b, n_conv)?;
+
+                        let snippet_key = if is_pointer_pointer_sub || is_pointer_numeric_add_sub {
+                            context.append_conversion_code(&mut a, m_conv)?;
+                            context.append_conversion_code(&mut b, n_conv)?;
+                            SnippetKey::Address
+                        } else if matches!(op, LangOperators::BitLeftMove | LangOperators::BitRightMove) && m_type.is_integer_type() {
+                            let promoted = m_type.integer_promoted_type();
+                            a = emit_value_conversion(&m_type, &promoted, a, ast_item, context)?;
+                            (&promoted).into()
+                        } else if m_type.is_integer_type() && n_type.is_integer_type() {
+                            let common_type = m_type.usual_arithmetic_type(&n_type);
+                            a = emit_value_conversion(&m_type, &common_type, a, ast_item, context)?;
+                            b = emit_value_conversion(&n_type, &common_type, b, ast_item, context)?;
+                            (&common_type).into()
+                        } else {
+                            context.append_conversion_code(&mut a, m_conv)?;
+                            context.append_conversion_code(&mut b, n_conv)?;
+                            fallback_snippet_key
+                        };
 
                         if is_pointer_numeric_add_sub {
                             let pointer_base_type = if m_type.is_pointer() {
@@ -1308,8 +1507,16 @@ impl AsmCodeGenTrait for Expression {
                         let mut a = context.get_code_snippet().clone();
                         n.generate_code(context)?;
                         let mut b = context.get_code_snippet().clone();
-                        context.append_conversion_code(&mut b, m_conv)?;
-                        context.append_conversion_code(&mut a, n_conv)?;
+                        let snippet_key = if m_type.is_integer_type() && n_type.is_integer_type() {
+                            let common_type = m_type.usual_arithmetic_type(&n_type);
+                            a = emit_value_conversion(&m_type, &common_type, a, ast_item, context)?;
+                            b = emit_value_conversion(&n_type, &common_type, b, ast_item, context)?;
+                            (&common_type).into()
+                        } else {
+                            context.append_conversion_code(&mut b, m_conv)?;
+                            context.append_conversion_code(&mut a, n_conv)?;
+                            fallback_snippet_key
+                        };
                         b.move_register_from(a.get_output_register_as_registerset(), [].into(), context)?;
 
                         let mut r = context.get_code_with_debug2(&snippet_key, &asm_op, &format!("{self}"), ast_item)?;
@@ -2126,12 +2333,37 @@ fn generate_function_invoke_code(fn_name:&str, ast_item:&ASTItem, args:Vec<&Assi
     };
 
     // prepare arguments for the function call
+    let callee_param_types: Vec<CLangTypes> = if let Some(entry) = function_entry {
+        entry.get_clang_item_link()
+            .and_then(|ci| ci.get_function_definition())
+            .map(|fd| {
+                fd.get_parameters()
+                    .into_iter()
+                    .filter(|p| p.get_var_name().is_some() || !p.get_symbol_table_clang_type().is_void())
+                    .map(|p| resolve_clang_type_for_usage(&p.get_symbol_table_clang_type(), ast_item))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    } else {
+        vec![]
+    };
+
     let mut parameter_code = CodeSnippet::new("function_call_parameters");
     let argument_number = context.get_code_gen_config().get_parameter_register_number() as usize;
     let mut push64_actions = 0;
     for (i, assignment_expression) in args.into_iter().enumerate() {
+        let arg_type = resolve_clang_type_for_usage(&assignment_expr_clang_type(assignment_expression), ast_item);
         assignment_expression.generate_code(context)?;
-        let mut code = context.get_code_snippet().clone();
+        let raw_code = context.get_code_snippet().clone();
+        let mut code = if let Some(param_type) = callee_param_types.get(i) {
+            if !param_type.is_floating_point_type() && !arg_type.is_floating_point_type() {
+                emit_value_conversion(&arg_type, param_type, raw_code, ast_item, context)?
+            } else {
+                raw_code
+            }
+        } else {
+            raw_code
+        };
         let output_reg_name = code.get_output_register_names().first().unwrap().clone();
 
         if i >= argument_number {
@@ -2568,21 +2800,7 @@ impl AsmCodeGenTrait for ConstantExpression {
                 clang_const_expression_tanry.generate_code(context)
             }
             ConstantExpression::Cast(_, n) => {
-                let new_type = resolve_clang_type_for_usage(&CLangTypes::from(n.get_type_name()), ast_item);
-                let new_type_str = new_type.to_string();
-                let expr = n.get_constant_expr();
-                let source_type = resolve_clang_type_for_usage(&expr.get_clang_type(), ast_item);
-                expr.generate_code(context)?;
-                let expr_code = context.get_code_snippet().clone();
-                let snippet_key = & source_type.into();
-                let template_key = format!("cast_to_{new_type_str}");
-                let mut template = context.get_code2(snippet_key, template_key.as_str(), ast_item)?;
-                let fixed_regs = expr_code.get_output_register_as_registerset();
-                template.move_register_from(expr_code.get_impacted_regs_as_registerset(), fixed_regs, context)?;
-                template.get_input_register_from(0, &expr_code, 0, context)?;
-                template.insert_at_beginning(vec![expr_code]);
-                context.set_code_snippet(template);
-                Ok(())
+                emit_cast_expression(n, ast_item, context)
             }
             ConstantExpression::Sizeof(ast_item, n) => {
                 match &**n {

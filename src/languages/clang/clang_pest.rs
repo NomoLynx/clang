@@ -562,7 +562,7 @@ pub struct TypeName {
 }
 impl TypeName {
     pub fn from_pair(pair: &Pair<Rule>, context:&mut CodeGenContext) -> Result<Self, CLangError> {
-        assert_eq!(pair.as_rule(), Rule::type_name); //ensure it is rule:type_name
+        assert!(matches!(pair.as_rule(), Rule::type_name | Rule::cast_type_name));
 
         let ast_item = ASTItem::new(pair.line_col().into());
         let mut type_name = TypeName {
@@ -573,7 +573,7 @@ impl TypeName {
 
         for inner_pair in pair.to_owned().into_inner() {
             match inner_pair.as_rule() {
-                Rule::specifier_qualifier_list => {
+                Rule::specifier_qualifier_list | Rule::cast_specifier_qualifier_list => {
                     // collect inner pairs so we can inspect and reuse them
                     let inners: Vec<Pair<Rule>> = inner_pair.into_inner().collect();
                     let inner_count = inners.len();

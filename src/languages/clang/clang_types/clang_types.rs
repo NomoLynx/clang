@@ -307,17 +307,57 @@ impl CLangTypes {
 
     pub fn can_default_to_int_for_rv5(&self) -> bool {
         match self {
+            CLangTypes::Char |
+            CLangTypes::UChar |
             CLangTypes::Byte |
             CLangTypes::Int16 |
             CLangTypes::Int32 |
             CLangTypes::UByte |
             CLangTypes::UInt16 |
-            CLangTypes::UInt32 => true,
+            CLangTypes::UInt32 |
+            CLangTypes::Enum(_, _) => true,
             CLangTypes::TypeAlias(_, n) => 
                 n.as_deref()
                  .map(|x| x.can_default_to_int_for_rv5())
                  .unwrap_or(false),
             _ => false,
+        }
+    }
+
+    /// ISO C90 §6.2.1.1 integral promotions on RV64 LP64:
+    /// narrow integer types promote to `int` (`Int32`) because 32-bit `int` represents their full ranges.
+    pub fn integer_promoted_type(&self) -> CLangTypes {
+        match self.get_real_type() {
+            CLangTypes::Char
+            | CLangTypes::UChar
+            | CLangTypes::Byte
+            | CLangTypes::UByte
+            | CLangTypes::Int16
+            | CLangTypes::UInt16
+            | CLangTypes::Enum(_, _) => CLangTypes::Int32,
+            other => other.clone(),
+        }
+    }
+
+    /// ISO C90 §6.2.1.5 usual arithmetic conversions on RV64 LP64 (`int`=32, `long`=64).
+    pub fn usual_arithmetic_type(&self, other: &CLangTypes) -> CLangTypes {
+        let a = self.integer_promoted_type();
+        let b = other.integer_promoted_type();
+        if matches!(a, CLangTypes::Float64) || matches!(b, CLangTypes::Float64) {
+            CLangTypes::Float64
+        } else if matches!(a, CLangTypes::Float32) || matches!(b, CLangTypes::Float32) {
+            CLangTypes::Float32
+        } else if matches!(a, CLangTypes::UInt64) || matches!(b, CLangTypes::UInt64) {
+            CLangTypes::UInt64
+        } else if matches!(a, CLangTypes::Int64) || matches!(b, CLangTypes::Int64) {
+            // On LP64, signed 64-bit `long` represents all values of 32-bit `unsigned int`.
+            CLangTypes::Int64
+        } else if matches!(a, CLangTypes::UInt32) || matches!(b, CLangTypes::UInt32) {
+            CLangTypes::UInt32
+        } else if a.is_integer_type() && b.is_integer_type() {
+            CLangTypes::Int32
+        } else {
+            a
         }
     }
 
@@ -727,6 +767,30 @@ mod tests {
                 ],
             )
         );
+    }
+
+    #[test]
+    fn c90_usual_arithmetic_conversions_follow_lp64_rules() {
+        assert_eq!(CLangTypes::Int16.integer_promoted_type(), CLangTypes::Int32);
+        assert_eq!(CLangTypes::UInt16.integer_promoted_type(), CLangTypes::Int32);
+        assert_eq!(CLangTypes::Int64.usual_arithmetic_type(&CLangTypes::Int16), CLangTypes::Int64);
+        assert_eq!(CLangTypes::Int16.usual_arithmetic_type(&CLangTypes::Int64), CLangTypes::Int64);
+        assert_eq!(CLangTypes::UInt32.usual_arithmetic_type(&CLangTypes::Int32), CLangTypes::UInt32);
+        assert_eq!(CLangTypes::Int64.usual_arithmetic_type(&CLangTypes::UInt32), CLangTypes::Int64);
+        assert_eq!(CLangTypes::UInt64.usual_arithmetic_type(&CLangTypes::Int64), CLangTypes::UInt64);
+    }
+
+    #[test]
+    fn c90_parse_suffixes_and_unary_cast_precedence() {
+        let mut ctx = crate::languages::clang::clang_asm_code_gen::CodeGenContext::default();
+        let src = "
+            long f(short a, short b) { return (long)a / b; }
+            int add1(int a) { return (a) + 1; }
+            int main(void) { return (f(-32768, -1) == 32768L && add1(10) == 11) ? 42 : 1; }
+        ";
+        let prog = crate::languages::clang::clang_pest::parse_clang(src, &mut ctx)
+            .expect("expected valid ISO C90 cast and suffix snippet to parse");
+        assert_eq!(prog.get_clang_functions().len(), 3);
     }
 }
 

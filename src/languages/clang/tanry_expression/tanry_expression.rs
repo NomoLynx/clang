@@ -15,6 +15,15 @@ pub struct TanryExpression {
 }
 
 impl TanryExpression {
+    pub fn from_expression(expr: Expression, ast_item: ASTItem) -> Self {
+        Self {
+            bool_expression: expr,
+            true_expression: None,
+            false_expression: None,
+            ast_item,
+        }
+    }
+
     pub fn from_pair(pair:&Pair<Rule>, context:&mut CodeGenContext) -> Result<Self, CLangError> {
         let location = pair.line_col();
         let ast_item = ASTItem::new(location.into());

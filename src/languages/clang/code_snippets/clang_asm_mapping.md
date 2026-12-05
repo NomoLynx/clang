@@ -88,6 +88,12 @@ labelx and 144 is the value to be replaced.
 | save_local_variable_value | [save local variable value](#save-local-variable-value) |
 | dereference | [dereference](#dereference) |
 | move_register | [move register](#move-register) |
+| conv_int8 | [conv_int8](#conv_int8) |
+| conv_uint8 | [conv_uint8](#conv_uint8) |
+| conv_int16 | [conv_int16](#conv_int16) |
+| conv_uint16 | [conv_uint16](#conv_uint16) |
+| conv_int32 | [conv_int32](#conv_int32) |
+| conv_uint32 | [conv_uint32](#conv_uint32) |
 | extern | [extern](#extern) |
 | array_definition | [array definition](#array-definition) |
 | zero_register | [zero a register](#zero-a-register) |
@@ -1245,6 +1251,70 @@ move value in one register into another register
 
     .text
     mv t1, t0
+```
+
+## conv_int8
+
+- input: t0
+- output: t3
+
+```asm
+    .text
+    slli t3, t0, 56
+    srai t3, t3, 56
+```
+
+## conv_uint8
+
+- input: t0
+- output: t3
+
+```asm
+    .text
+    andi t3, t0, 255
+```
+
+## conv_int16
+
+- input: t0
+- output: t3
+
+```asm
+    .text
+    slli t3, t0, 48
+    srai t3, t3, 48
+```
+
+## conv_uint16
+
+- input: t0
+- output: t3
+
+```asm
+    .text
+    slli t3, t0, 48
+    srli t3, t3, 48
+```
+
+## conv_int32
+
+- input: t0
+- output: t3
+
+```asm
+    .text
+    addiw t3, t0, 0
+```
+
+## conv_uint32
+
+- input: t0
+- output: t3
+
+```asm
+    .text
+    slli t3, t0, 32
+    srli t3, t3, 32
 ```
 
 ## extern
