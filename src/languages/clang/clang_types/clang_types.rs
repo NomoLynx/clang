@@ -389,6 +389,10 @@ impl CLangTypes {
                     panic!("cannot dereference type {self:?} with level {n}");
                 }
             }
+            UnaryOperator::LogicalNot => CLangTypes::Int32,
+            UnaryOperator::Plus | UnaryOperator::Minus | UnaryOperator::BitwiseNot => {
+                self.integer_promoted_type()
+            }
             _ => self.clone(),
         };
 
@@ -803,12 +807,13 @@ mod tests {
         let src = "
             long f(short a, short b) { return (long)a / b; }
             unsigned short int showbug(unsigned short int *a, unsigned short int *b) { *a += *b - 8; return (*a >= 8); }
+            unsigned int buggy(unsigned int *param) { return - *param + +1U; }
             int add1(int a) { return (a) + 1; }
             int main(void) { return (f(-32768, -1) == 32768L && add1(10) == 11) ? 42 : 1; }
         ";
         let prog = crate::languages::clang::clang_pest::parse_clang(src, &mut ctx)
-            .expect("expected valid ISO C90 cast and multi-keyword snippet to parse");
-        assert_eq!(prog.get_clang_functions().len(), 4);
+            .expect("expected valid ISO C90 cast, multi-keyword, and chained unary snippet to parse");
+        assert_eq!(prog.get_clang_functions().len(), 5);
     }
 }
 
