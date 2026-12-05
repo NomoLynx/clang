@@ -1552,7 +1552,9 @@ impl AsmCodeGenTrait for Expression {
                         let mut a = context.get_code_snippet().clone();
                         n.generate_code(context)?;
                         let mut b = context.get_code_snippet().clone();
-                        let snippet_key = if m_type.is_integer_type() && n_type.is_integer_type() {
+                        let snippet_key = if m_type.is_pointer() || n_type.is_pointer() || m_type.is_functionpointer() || n_type.is_functionpointer() {
+                            SnippetKey::Address
+                        } else if m_type.is_integer_type() && n_type.is_integer_type() {
                             let common_type = m_type.usual_arithmetic_type(&n_type);
                             a = emit_value_conversion(&m_type, &common_type, a, ast_item, context)?;
                             b = emit_value_conversion(&n_type, &common_type, b, ast_item, context)?;
@@ -1574,22 +1576,54 @@ impl AsmCodeGenTrait for Expression {
                     }
                     LangOperators::LogicAnd |
                     LangOperators::LogicOr => {
-                        let asm_op = hash[&op.to_string()].to_string();
+                        let flip = context.is_flip_boolean_expr();
+                        if flip {
+                            context.set_flip_boolean_expr(false);
+                        }
                         m.generate_code(context)?;
-                        let mut a = context.get_code_snippet().clone();
+                        let a = context.get_code_snippet().clone();
                         n.generate_code(context)?;
-                        let mut b = context.get_code_snippet().clone();
-                        context.append_conversion_code(&mut b, m_conv)?;
-                        context.append_conversion_code(&mut a, n_conv)?;
-                        b.move_register_from(a.get_output_register_as_registerset(), [].into(), context)?;
+                        let b = context.get_code_snippet().clone();
+                        if flip {
+                            context.set_flip_boolean_expr(true);
+                        }
 
-                        // use boolean_operation template and then replace the instruction with other operator
-                        let mut r = context.get_code("boolean_operation", ast_item)?;
-                        r.replace_asm_op_in_last_inc(&asm_op)?;
-                        r.get_input_registers_from(vec![&a, &b], context)?;
-                        let label_str = r.get_all_labels().last().unwrap().clone();
-                        r.insert_after_label_bulk(vec![(label_str.clone(), a), (label_str.clone(), b)], context)?;
-                        r.set_debug_info(& format!("{self}"));
+                        let reg_a = a
+                            .get_output_register_names()
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| CLangError::cannot_emit("missing LHS output register in logical operator"))?;
+                        let reg_b = b
+                            .get_output_register_names()
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| CLangError::cannot_emit("missing RHS output register in logical operator"))?;
+
+                        let uid = context.attain_unique_id();
+                        let out_reg = "t2".to_string();
+                        let lhs_label = format!("__logic_sc_lhs_{uid}");
+                        let rhs_label = format!("__logic_sc_rhs_{uid}");
+                        let short_label = format!("__logic_sc_short_{uid}");
+                        let end_label = format!("__logic_sc_end_{uid}");
+
+                        let asm_str = if matches!(op, LangOperators::LogicAnd) {
+                            format!(
+                                ".text\n    {lhs_label}:\n    beq {reg_a}, x0, {short_label}\n    {rhs_label}:\n    sltu {out_reg}, x0, {reg_b}\n    jal x0, x0, {end_label}\n    {short_label}:\n    mv {out_reg}, x0\n    {end_label}:\n"
+                            )
+                        } else {
+                            format!(
+                                ".text\n    {lhs_label}:\n    bne {reg_a}, x0, {short_label}\n    {rhs_label}:\n    sltu {out_reg}, x0, {reg_b}\n    jal x0, x0, {end_label}\n    {short_label}:\n    addi {out_reg}, x0, 1\n    {end_label}:\n"
+                            )
+                        };
+
+                        let mut r = CodeSnippet::from_asm_code_str("short_circuit_logic", &asm_str)?;
+                        r.insert_after_label(&lhs_label, a)?;
+                        r.insert_after_label(&rhs_label, b)?;
+                        if flip {
+                            r.add_asm_inc("xori", vec![Some(&out_reg), Some(&out_reg), Some("1")])?;
+                        }
+                        r.set_output_register_names(vec![out_reg]);
+                        r.set_debug_info(&format!("{self}"));
                         context.set_code_snippet(r);
                         Ok(())
                     }

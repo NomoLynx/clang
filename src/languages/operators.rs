@@ -58,14 +58,19 @@ impl LangOperators {
             }
             Self::Pow => ty0.is_integer_type() && ty1.is_integer_type(),
             Self::Greater | Self::GreaterEuqal | Self::Less | Self::LessEqual => {
-                ty0.is_numeric_type() && ty1.is_numeric_type()
+                (ty0.is_numeric_type() && ty1.is_numeric_type())
+                    || (ty0.is_pointer() && ty1.is_pointer())
             }
             Self::LogicAnd | Self::LogicOr | Self::LogicXor => {
-                ty0.is_integer_type() && ty1.is_integer_type()
+                (ty0.is_numeric_type() || ty0.is_pointer() || ty0.is_functionpointer() || ty0.is_enum())
+                    && (ty1.is_numeric_type() || ty1.is_pointer() || ty1.is_functionpointer() || ty1.is_enum())
             }
             Self::LogicEqual | Self::NotEqual => {
                 (ty0.is_numeric_type() && ty1.is_numeric_type())
-                    || (ty0.is_pointer() && ty1.is_pointer() || (ty0 == ty1))
+                    || (ty0.is_pointer() && ty1.is_pointer())
+                    || (ty0.is_pointer() && ty1.is_integer_type())
+                    || (ty0.is_integer_type() && ty1.is_pointer())
+                    || (ty0 == ty1)
             }
             Self::AddressDot | Self::AddressArrow => {
                 ty0.is_struct() || ty0.is_union() || ty0.is_enum() || ty0.is_pointer()
@@ -172,5 +177,20 @@ impl Display for LangOperators {
         };
 
         write!(f, "{}", s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn c90_pointer_and_scalar_logical_and_equality_typecheck() {
+        let mut ctx = crate::languages::clang::clang_asm_code_gen::CodeGenContext::default();
+        let src = "
+            int check(char *p) { return (p == 0 || *p != 0) && (p != 0 || 1); }
+            int main(void) { long winds = 0; return (winds == 0 || winds != 0 || *(char *)winds) ? 42 : 1; }
+        ";
+        let prog = crate::languages::clang::clang_pest::parse_clang(src, &mut ctx)
+            .expect("expected pointer/scalar logical and equality expressions to typecheck");
+        assert_eq!(prog.get_clang_functions().len(), 2);
     }
 }
