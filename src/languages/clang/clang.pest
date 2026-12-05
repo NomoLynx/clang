@@ -36,7 +36,12 @@ postfix_expression_part = {
   | PTR_OP ~ identifier
 }
 
-sizeof_expression = { SIZEOF ~ constant_expression | SIZEOF ~ "(" ~ type_name ~ ")" }
+sizeof_operand_expr = { cast_atom_expr }
+sizeof_expression = {
+  SIZEOF ~ "(" ~ &(type_specifier | CONST | VOLATILE) ~ type_name ~ ")"
+  | SIZEOF ~ sizeof_operand_expr
+  | SIZEOF ~ "(" ~ type_name ~ ")"
+}
 cast_specifier_qualifier_list = {
   (type_specifier | CONST | VOLATILE)+
   | (type_alias ~ pointer+)
@@ -52,7 +57,7 @@ cast_constant_expression = {
 cast_expression = { "(" ~ cast_type_name ~ ")" ~ cast_constant_expression } 
 
 constant_expression = {
-  sizeof_expression |
+  sizeof_expression ~ !(binary_op | "?") |
   cast_expression ~ !(binary_op | "?") |
   tenary_expression ~ postfix_expression_part*
 }
@@ -242,7 +247,7 @@ GE_OP        = { ">=" }
 INC_OP       = { "++" }
 DEC_OP       = { "--" }
 PTR_OP       = { "->" }
-SIZEOF       = { "sizeof" }
+SIZEOF       = @{ "sizeof" ~ !(ASCII_ALPHANUMERIC | "_") }
 ENUM         = { "enum" }
 ELLIPSIS     = { "..." }
 DEFAULT      = { "default" }
@@ -375,6 +380,7 @@ unary_op = { plusplus | minusminus | addition | subtraction | logic_not | bit_no
 post_op = { plusplus | minusminus } 
 atom = _{
     unary_op* ~ (
+  sizeof_expression |
   cast_expression |
       bool_value | integer | float | identifier | single_character |
       string |

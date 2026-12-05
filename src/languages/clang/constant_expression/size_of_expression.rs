@@ -7,7 +7,7 @@ use crate::languages::clang::clang_asm_code_gen::code_gen_context::CodeGenContex
 use crate::languages::clang::clang_error::CLangError;
 use crate::languages::clang::clang_types::CLangTypes;
 use crate::languages::clang::clang_pest::*;
-use crate::languages::clang::{ASTItem, CLangItem, constant_expression::*};
+use crate::languages::clang::{ASTItem, CLangItem, constant_expression::*, tanry_expression::{Expression, TanryExpression}};
 use crate::languages::clang::clang_pest::TypeName;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +30,15 @@ impl SizeOfExpression {
                 let r = ConstantExpression::from_pair(p, context)?;
                 Ok(Self::ConstantExpression(ast_item, r))
             }
+            [(Rule::SIZEOF, _), (Rule::sizeof_operand_expr, p)] => {
+                let atom_pair = p.to_owned().into_inner().next().ok_or(CLangError::ParsingConversionError)?;
+                let inner_loc = ASTItem::new(atom_pair.line_col().into());
+                let expr = Expression::from_pair(&atom_pair, context)?;
+                let tanry = TanryExpression::from_expression(expr, inner_loc.clone());
+                let const_tanry = ConstantExpression_Tanry::new(tanry, vec![], inner_loc.clone());
+                let r = ConstantExpression::Tanry(inner_loc, const_tanry);
+                Ok(Self::ConstantExpression(ast_item, r))
+            }
             [(Rule::SIZEOF, _), (Rule::type_name, p)] => {
                 let r = TypeName::from_pair(p, context)?;
                 Ok(Self::TypeName(ast_item, r))
@@ -42,13 +51,13 @@ impl SizeOfExpression {
         }
     }
 
-    /// Get the type of the sizeof expression, which is always int
+    /// ISO C90 §6.3.3.4: `sizeof` yields `size_t` (`unsigned long` / `UInt64` on RV64 LP64).
     pub fn get_clang_type(&self) -> CLangTypes {
         if self.get_ast_item().get_runtime_type().is_some() {
             return self.get_ast_item().get_runtime_type().unwrap().clone();
         }
         
-        CLangTypes::Int32
+        CLangTypes::UInt64
     }
 
     pub fn get_children(&mut self) -> Vec<CLangItem> {
@@ -101,5 +110,20 @@ impl ASTItemTrait for SizeOfExpression {
 
     fn get_id(&self) -> usize {
         self.get_ast_item().get_sequence_id()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn c90_sizeof_subexpression_and_ternary_ulong_parse_and_typecheck() {
+        let mut ctx = crate::languages::clang::clang_asm_code_gen::CodeGenContext::default();
+        let src = "
+            unsigned long sub(int a) { return ((0 > a - 2) ? 0 : a - 2) * sizeof(long); }
+            int main(void) { int sizeof_ok = 8; return (sub(0) == 0UL && sizeof sizeof_ok == 4UL) ? 42 : 1; }
+        ";
+        let prog = crate::languages::clang::clang_pest::parse_clang(src, &mut ctx)
+            .expect("expected sizeof in sub-expressions and identifier sizeof_ok to parse");
+        assert_eq!(prog.get_clang_functions().len(), 2);
     }
 }

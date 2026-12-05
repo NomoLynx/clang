@@ -9,7 +9,7 @@ use rust_macro::*;
 use pest::iterators::Pair;
 
 use crate::languages::clang::clang_asm_code_gen::CodeGenContext;
-use crate::languages::clang::constant_expression::CastExpression;
+use crate::languages::clang::constant_expression::{CastExpression, SizeOfExpression};
 use crate::languages::clang::logic::get_postfix_ref;
 use crate::languages::clang::post_operator::*;
 use crate::languages::clang::clang_pest::{Rule, UnaryOperator};
@@ -70,6 +70,12 @@ impl Expression {
                     let item_ast = ast_item.clone();
                     let atom_ast = ast_item.clone();
                     Expression::Atom(ast_item, Atom::new_item(AtomItem::CastExpression(item_ast, Box::new(cast_expr)), atom_ast))
+                }
+                Rule::sizeof_expression => {
+                    let sz_expr = SizeOfExpression::from_pair(&pair, *context.borrow_mut()).unwrap();
+                    let item_ast = ast_item.clone();
+                    let atom_ast = ast_item.clone();
+                    Expression::Atom(ast_item, Atom::new_item(AtomItem::SizeOfExpression(item_ast, Box::new(sz_expr)), atom_ast))
                 }
                 Rule::identifier => {
                     let atom_ast_item = ast_item.clone();

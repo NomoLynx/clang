@@ -14,6 +14,7 @@ pub const SNIPPET_CATEGORY_UBYTE : &str = "unsigned byte";
 pub const SNIPPET_CATEGORY_FLOAT: &str = "float";
 pub const SNIPPET_CATEGORY_DOUBLE: &str = "double";
 pub const SNIPPET_CATEGORY_LONG: &str = "long";
+pub const SNIPPET_CATEGORY_ULONG: &str = "unsigned long";
 pub const SNIPPET_CATEGORY_STRING: &str = "string";
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -27,6 +28,7 @@ pub enum SnippetKey {
     Float,
     Double,
     Long,
+    ULong,
     Address,
     String,
 }
@@ -43,6 +45,7 @@ impl SnippetKey {
             SnippetKey::Float => SNIPPET_CATEGORY_FLOAT.to_string(),
             SnippetKey::Double => SNIPPET_CATEGORY_DOUBLE.to_string(),
             SnippetKey::Long => SNIPPET_CATEGORY_LONG.to_string(),
+            SnippetKey::ULong => SNIPPET_CATEGORY_ULONG.to_string(),
             SnippetKey::String => SNIPPET_CATEGORY_STRING.to_string(),
             SnippetKey::Address => {
                 if addressing_in_bits == 32 {
@@ -89,7 +92,7 @@ impl From<&CLangTypes> for SnippetKey {
             CLangTypes::Float32 => SnippetKey::Float,
             CLangTypes::Float64 => SnippetKey::Double,
             CLangTypes::Int64 => SnippetKey::Long,
-            CLangTypes::UInt64 => SnippetKey::Long,
+            CLangTypes::UInt64 => SnippetKey::ULong,
             CLangTypes::Char => SnippetKey::Byte,
             CLangTypes::UChar => SnippetKey::UByte,
             _ if t.is_string() => SnippetKey::String,

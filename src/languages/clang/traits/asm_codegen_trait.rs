@@ -234,6 +234,39 @@ fn emit_value_conversion(
     Ok(expr_code)
 }
 
+fn emit_sizeof_expression(
+    sz: &SizeOfExpression,
+    ast_item: &ASTItem,
+    context: &mut CodeGenContext,
+) -> Result<(), CLangError> {
+    match sz {
+        SizeOfExpression::TypeName(_, type_name) => {
+            let raw_type = CLangTypes::from(type_name);
+            let resolved_type = resolve_clang_type_for_usage(&raw_type, ast_item);
+            let type_size = resolved_type
+                .get_type_size_in_bytes(context)
+                .ok_or_else(|| CLangError::cannot_emit(&format!("cannot find clang type size for '{resolved_type}'")))?;
+            let mut code = context.get_code_with_debug("load_const_to_a0", &format!("sizeof {resolved_type}"), ast_item)?;
+            code.replace_imm(&type_size.to_string());
+            context.set_code_snippet(code);
+            Ok(())
+        }
+        SizeOfExpression::ConstantExpression(_, const_expr) => {
+            let resolved_type = resolve_clang_type_for_usage(&const_expr.get_clang_type(), ast_item);
+            let type_size = resolved_type
+                .get_type_size_in_bytes(context)
+                .ok_or_else(|| CLangError::cannot_emit(&format!("cannot find clang type size for '{resolved_type}'")))?;
+            let mut code = context.get_code_with_debug("load_const_to_a0", &format!("sizeof expr ({resolved_type})"), ast_item)?;
+            code.replace_imm(&type_size.to_string());
+            context.set_code_snippet(code);
+            Ok(())
+        }
+        SizeOfExpression::CastExpression(_, _) => {
+            Err(CLangError::cannot_emit("sizeof CastExpression is invalid."))
+        }
+    }
+}
+
 fn emit_cast_expression(
     cast_expr: &CastExpression,
     ast_item: &ASTItem,
@@ -1324,6 +1357,9 @@ impl AsmCodeGenTrait for Atom {
             AtomItem::CastExpression(item_ast, n) => {
                 emit_cast_expression(n, item_ast, context)
             }
+            AtomItem::SizeOfExpression(item_ast, n) => {
+                emit_sizeof_expression(n, item_ast, context)
+            }
         }
     }
 }
@@ -2076,7 +2112,7 @@ impl AsmCodeGenTrait for TanryExpression {
             let (if_branch, else_branch) = self.get_branches().unwrap();
 
             bool_expr.generate_code(context)?;
-            let mut bool_expr_code = context.get_code_snippet().clone();      
+            let bool_expr_code = context.get_code_snippet().clone();      
             if_branch.generate_code(context)?;
             let mut if_branch_code = context.get_code_snippet().clone();
             else_branch.generate_code(context)?;
@@ -2085,21 +2121,26 @@ impl AsmCodeGenTrait for TanryExpression {
             // implicit convert type for if and else branch
             let if_type = resolve_clang_type_for_usage(&if_branch.get_clang_type(), ast_item);
             let else_type = resolve_clang_type_for_usage(&else_branch.get_clang_type(), ast_item);
-            let (_snippet_key, if_conv, else_conv) = 
-                context.get_snippet_key_and_conversion_code_for_assignment(
-                    Some(&if_type), 
-                    Some(&else_type),
-                    ast_item
-                );
-
-            context.append_conversion_code(&mut if_branch_code, if_conv)?;
-            context.append_conversion_code(&mut else_branch_code, else_conv)?;
+            if if_type.is_numeric_type() && else_type.is_numeric_type() {
+                let common_type = if_type.usual_arithmetic_type(&else_type);
+                if_branch_code = emit_value_conversion(&if_type, &common_type, if_branch_code, ast_item, context)?;
+                else_branch_code = emit_value_conversion(&else_type, &common_type, else_branch_code, ast_item, context)?;
+            } else {
+                let (_snippet_key, if_conv, else_conv) = 
+                    context.get_snippet_key_and_conversion_code_for_assignment(
+                        Some(&if_type), 
+                        Some(&else_type),
+                        ast_item
+                    );
+                context.append_conversion_code(&mut if_branch_code, if_conv)?;
+                context.append_conversion_code(&mut else_branch_code, else_conv)?;
+            }
 
             else_branch_code.make_output_same_as(&if_branch_code)?;
 
             let mut code = context.get_code("if_else", ast_item)?;
             let else_branch_code_output_regs = else_branch_code.get_output_register_names().clone();
-            bool_expr_code.replace_labelx_in_incs("end_if");   //bool expression jump to end_if
+            code.get_input_register_from(0, &bool_expr_code, 0, context)?;
             code.insert_after_label("if_only", bool_expr_code)?;
             code.insert_after_label("if_branch", if_branch_code)?;
             code.insert_after_label("end_if", else_branch_code)?;
@@ -2931,27 +2972,7 @@ impl AsmCodeGenTrait for ConstantExpression {
                 emit_cast_expression(n, ast_item, context)
             }
             ConstantExpression::Sizeof(ast_item, n) => {
-                match &**n {
-                    SizeOfExpression::TypeName(_, type_name) => {
-                        // Resolve aliases/composite links before sizeof calculation so codegen always
-                        // uses the concrete type size even when source keeps typedef spelling.
-                        let raw_type = CLangTypes::from(type_name);
-                        let resolved_type = resolve_clang_type_for_usage(&raw_type, ast_item);
-                        let type_size = resolved_type
-                            .get_type_size_in_bytes(context)
-                            .ok_or_else(|| CLangError::cannot_emit(&format!("cannot find clang type size for '{resolved_type}'")))?;
-                        let mut code = context.get_code_with_debug("load_const_to_a0", &format!("sizeof {resolved_type}"), ast_item)?;
-                        code.replace_imm(& type_size.to_string());
-                        context.set_code_snippet(code);
-                        Ok(())
-                    }
-                    SizeOfExpression::CastExpression(_, _n) => {
-                        Err(CLangError::cannot_emit("sizeof CastExpression is invalid."))
-                    }
-                    SizeOfExpression::ConstantExpression(_, _n) => {
-                        Err(CLangError::cannot_emit("sizeof ConstantExpression is invalid."))
-                    }
-                }                
+                emit_sizeof_expression(n, ast_item, context)
             }
         }
     }

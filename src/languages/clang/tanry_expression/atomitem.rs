@@ -8,7 +8,7 @@ use crate::languages::clang::symbol_table::MemberOffset;
 use crate::languages::clang::traits::ASTItemTrait;
 use crate::languages::clang::{ASTItem, CLangItem};
 use crate::languages::clang::clang_types::CLangTypes;
-use crate::languages::clang::constant_expression::CastExpression;
+use crate::languages::clang::constant_expression::{CastExpression, SizeOfExpression};
 use crate::languages::clang::declaration::resolve_clang_type_for_usage;
 use crate::languages::clang::tanry_expression::*;
 
@@ -19,6 +19,7 @@ pub enum AtomItem {
     Expression(ASTItem, Expression),
     TanryExpression(ASTItem, TanryExpression),
     CastExpression(ASTItem, Box<CastExpression>),
+    SizeOfExpression(ASTItem, Box<SizeOfExpression>),
 }
 
 impl AtomItem {
@@ -119,6 +120,7 @@ impl AtomItem {
             }
             Self::TanryExpression(_, n) => n.get_clang_type(),
             Self::CastExpression(_, n) => n.get_clang_type(),
+            Self::SizeOfExpression(_, n) => n.get_clang_type(),
         }
     }
 
@@ -162,6 +164,7 @@ impl AtomItem {
             Self::Id(_, _) => vec![],
             Self::TanryExpression(_, n) => vec![n.into()],
             Self::CastExpression(_, n) => vec![n.as_mut().into()],
+            Self::SizeOfExpression(_, n) => vec![n.as_mut().into()],
         }
     }
 
@@ -172,6 +175,7 @@ impl AtomItem {
             Self::Id(_, _) => (),
             Self::TanryExpression(_, n) => n.access_children(context),
             Self::CastExpression(_, n) => n.access_children(context),
+            Self::SizeOfExpression(_, n) => n.access_children(context),
         }
 
         context.access_clang_item(CLangItem::AtomItem(CLangItem::new(self)));
@@ -203,6 +207,7 @@ impl Display for AtomItem {
             Self::Expression(_, n) => format!("{n}"),
             Self::TanryExpression(_, n) => format!("{n}"),
             Self::CastExpression(_, n) => format!("{n}"),
+            Self::SizeOfExpression(_, n) => format!("{n}"),
         };
 
         write!(f, "{}", s)
@@ -217,6 +222,7 @@ impl ASTItemTrait for AtomItem {
             Self::Id(n, _) => n,
             Self::TanryExpression(n, _) => n,
             Self::CastExpression(n, _) => n,
+            Self::SizeOfExpression(n, _) => n,
         }
     }
 
@@ -227,6 +233,7 @@ impl ASTItemTrait for AtomItem {
             Self::Id(n, _) => n,
             Self::TanryExpression(n, _) => n,
             Self::CastExpression(n, _) => n,
+            Self::SizeOfExpression(n, _) => n,
         }
     }
 
@@ -241,6 +248,7 @@ impl ASTItemTrait for AtomItem {
             }
             Self::TanryExpression(_, n) => format!("Tanry({}, {id})", n.get_name()),
             Self::CastExpression(_, n) => format!("Cast({}, {id})", n.get_name()),
+            Self::SizeOfExpression(_, n) => format!("SizeOf({}, {id})", n.get_name()),
         }
     }
 
