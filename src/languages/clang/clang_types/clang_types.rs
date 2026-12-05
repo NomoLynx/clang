@@ -815,6 +815,25 @@ mod tests {
             .expect("expected valid ISO C90 cast, multi-keyword, and chained unary snippet to parse");
         assert_eq!(prog.get_clang_functions().len(), 5);
     }
+
+    #[test]
+    fn c90_switch_with_signed_negative_cases_and_parameter_parses() {
+        let mut ctx = crate::languages::clang::clang_asm_code_gen::CodeGenContext::default();
+        let src = "
+            int f(int i) {
+                switch (i) {
+                    case -2: return 33;
+                    case -1: return 0;
+                    case 0: return 7;
+                    default: return 99;
+                }
+            }
+            int main(void) { return f(-1) == 0 ? 42 : 1; }
+        ";
+        let prog = crate::languages::clang::clang_pest::parse_clang(src, &mut ctx)
+            .expect("expected switch with parameter controlling expression and negative case labels to parse");
+        assert_eq!(prog.get_clang_functions().len(), 2);
+    }
 }
 
 impl Display for CLangTypes {

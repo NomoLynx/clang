@@ -848,8 +848,20 @@ impl AsmCodeGenTrait for Statement {
                         let n = &case_value.constant_expression;
                         let expr = &case_value.statement;
                         let mut template = context.get_code("case_template", ast_item)?;
+                        let case_raw_type = resolve_clang_type_for_usage(&n.get_clang_type(), ast_item);
+                        let target_case_type = context
+                            .get_switch_promoted_type()
+                            .cloned()
+                            .unwrap_or_else(|| case_raw_type.integer_promoted_type());
                         n.generate_code(context)?;
-                        let mut const_code = context.get_code_snippet().clone();
+                        let raw_const_code = context.get_code_snippet().clone();
+                        let mut const_code = emit_value_conversion(
+                            &case_raw_type,
+                            &target_case_type,
+                            raw_const_code,
+                            ast_item,
+                            context,
+                        )?;
                         const_code.set_name("case_const_code");
                         const_code.move_register_from(template.get_all_registers(), [].into(), context)?;
                         template.get_input_register_from(0, &const_code, 0, context)?;
@@ -1088,9 +1100,33 @@ impl AsmCodeGenTrait for Statement {
                         let const_expr = const_expr.last()
                                                                     .ok_or(CLangError::cannot_emit(& format!("need a Boolean const expression")))?
                                                                     .get_constant_expr();
+                        let raw_switch_type = resolve_clang_type_for_usage(&const_expr.get_clang_type(), ast_item);
+                        let promoted_switch_type = raw_switch_type.integer_promoted_type();
                         const_expr.generate_code(context)?;
-                        let bool_expr_code = context.get_code_snippet().clone();
-                        case_statements.generate_code(context)?;
+                        let raw_bool_expr_code = context.get_code_snippet().clone();
+                        let mut bool_expr_code = emit_value_conversion(
+                            &raw_switch_type,
+                            &promoted_switch_type,
+                            raw_bool_expr_code,
+                            ast_item,
+                            context,
+                        )?;
+                        let switch_out_reg = bool_expr_code
+                            .get_output_register_names()
+                            .first()
+                            .cloned()
+                            .ok_or_else(|| CLangError::cannot_emit("missing controlling expression output register in switch"))?;
+                        if switch_out_reg != "t1" {
+                            let mv_to_t1 = context.new_move_register_snippet(&SnippetKey::default(), ast_item, &switch_out_reg, "t1")?;
+                            bool_expr_code.add_snippet(mv_to_t1);
+                            bool_expr_code.set_output_register_names(vec!["t1".to_string()]);
+                        }
+
+                        let prev_switch_type = context.get_switch_promoted_type().cloned();
+                        context.set_switch_promoted_type(Some(promoted_switch_type));
+                        let case_gen_res = case_statements.generate_code(context);
+                        context.set_switch_promoted_type(prev_switch_type);
+                        case_gen_res?;
                         let mut case_statements_code = context.get_code_snippet().clone();
 
                         // build up the jumping table 

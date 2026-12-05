@@ -50,6 +50,9 @@ pub struct CodeGenContext {
     /// if the current processing is in switch...case statement
     in_switch : bool,
 
+    /// ISO C90 §6.6.4.2 promoted type of the enclosing switch controlling expression
+    switch_promoted_type : Option<CLangTypes>,
+
     /// if the current processing is in address scope
     in_address_scope : bool,
 
@@ -579,6 +582,7 @@ impl Default for CodeGenContext {
             included_programs : Vec::new(),
             hash : HashMap::default(),
             in_switch : false,
+            switch_promoted_type : None,
             symbol_table : SymbolTable::default(), 
             unique_id : UniqueId::default(),
             scope_list : Vec::default(),
